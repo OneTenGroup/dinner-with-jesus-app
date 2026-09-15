@@ -1,31 +1,28 @@
-// Real-Postgres harness for the prayer state machine.
+// Real-Postgres harness for the prayer-leader rotation.
 //
 // WHY THIS EXISTS
-// The previous prayer regression suite (src/lib/prayerRotation.test.js)
-// hand-wrote a JavaScript re-implementation of the SQL contract and
-// asserted against that. It passed while production was broken,
-// because a re-implementation can only ever prove that the test author
-// and the test agree -- never that the shipped SQL is correct.
+// An earlier prayer suite hand-wrote a JavaScript re-implementation of
+// the SQL contract and asserted against that. It passed while
+// production was broken, because a re-implementation can only ever
+// prove that the test author and the test agree.
 //
-// This harness instead boots a real PostgreSQL (PGlite, Postgres
-// compiled to WASM, in-process) and applies
-// supabase/migrations/20260912000001_prayer_state_machine_hardening.sql
-// VERBATIM -- byte for byte, grants included, no filtering or
-// rewriting. Every assertion in prayerStateMachine.test.js therefore
-// executes the exact plpgsql that ships to production.
+// This harness boots a real PostgreSQL (PGlite, Postgres compiled to
+// WASM, in-process) and applies the prayer migrations VERBATIM -- byte
+// for byte, grants included, no filtering or rewriting -- in the same
+// order production received them. Every assertion therefore executes
+// the exact plpgsql that ships, and the migration CHAIN is exercised
+// too, not just the latest file.
 //
 // WHAT IT DOES NOT PROVE
-//  - It is not production. Production's live pg_proc has historically
-//    been ahead of this migration folder, so the migration carries a
-//    PRE-APPLY REQUIREMENT to diff the live definitions first.
+//  - It is not production. Live pg_proc is diffed separately before a
+//    migration is applied.
 //  - PGlite is a single connection, so two genuinely concurrent
 //    transactions blocking on the same row lock cannot be staged. The
-//    concurrency scenarios here are therefore written as SEQUENTIAL
-//    INTERLEAVINGS: each simulated device resolves state, then acts on
-//    the state it resolved, which is exactly the stale-read shape that
-//    a lost race produces. The FOR UPDATE lock and the "not already
-//    recorded" guard are what make the real concurrent case degenerate
-//    into this one.
+//    concurrency scenarios are written as SEQUENTIAL INTERLEAVINGS:
+//    each simulated device resolves state, then acts on what it
+//    resolved, which is exactly the stale-read shape a lost race
+//    produces. FOR UPDATE and the "prayer_leader_id is null" guard are
+//    what make the real concurrent case degenerate into this one.
 //  - RLS is not exercised. Every function under test is SECURITY
 //    DEFINER and does its own membership check via
 //    assert_prayer_member(), which IS exercised.
@@ -36,19 +33,21 @@ import { PGlite } from '@electric-sql/pglite'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..')
-export const MIGRATION_PATH = join(
-  REPO, 'supabase', 'migrations',
-  '20260912000001_prayer_state_machine_hardening.sql'
-)
 
-// The pre-migration world this migration lands on. Mirrors the shape
-// production reached at 2026-09-10: the same columns, defaults, unique
-// constraint and helper functions the migration's bodies reference.
-// passed_members is deliberately ABSENT so the migration's own
-// `add column if not exists` is what creates it.
+// Applied in this order, exactly as production received them.
+export const MIGRATIONS = [
+  '20260912000001_prayer_state_machine_hardening.sql',
+  '20260915000001_one_prayer_leader_per_dinner.sql'
+].map(f => join(REPO, 'supabase', 'migrations', f))
+
+// The pre-2026-09-12 world the migration chain lands on. Mirrors the
+// shape production had reached: the same columns, defaults, unique
+// constraint and helper functions the migration bodies reference.
+// passed_members and prayer_leader_id are deliberately ABSENT so the
+// migrations' own `add column` statements are what create them.
 const FIXTURE_SCHEMA = `
--- Roles the migration's grant/revoke statements target, so the
--- migration can be applied verbatim instead of filtered.
+-- Roles the grant/revoke statements target, so the migrations can be
+-- applied verbatim instead of filtered.
 create role anon;
 create role authenticated;
 
@@ -112,11 +111,10 @@ create table public.group_verse (
 );
 
 -- The REAL canonical_dinner_date arithmetic (group timezone, 4am
--- cutoff) from 20260714000004, with one testability change: the
--- instant it reads can be pinned via the test.now setting. The
--- timezone conversion and the 4-hour cutoff are untouched, so the
--- date-boundary scenarios genuinely exercise that logic rather than a
--- simplified stand-in.
+-- cutoff), with one testability change: the instant it reads can be
+-- pinned via test.now. The timezone conversion and the 4-hour cutoff
+-- are untouched, so the date-boundary scenarios exercise that logic
+-- rather than a simplified stand-in.
 create or replace function public.canonical_dinner_date(tz text)
 returns date language sql stable set search_path = '' as $$
   select ((coalesce(
@@ -125,9 +123,9 @@ returns date language sql stable set search_path = '' as $$
           ) at time zone tz) - interval '4 hours')::date;
 $$;
 
--- The AFTER UPDATE trigger entry point from 20260910000001. The
--- migration under test replaces reconcile_current_prayer_session(),
--- which this calls, but not this wrapper or the trigger itself.
+-- The AFTER UPDATE trigger entry point. The migrations replace
+-- reconcile_current_prayer_session(), which this calls, but not this
+-- wrapper or the trigger itself.
 create or replace function public.reconcile_prayer_rotation_on_group_change()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
@@ -141,10 +139,8 @@ begin
 end;
 $$;
 
--- Pre-migration reconcile_current_prayer_session(). Present only so
--- the trigger above has a target while the fixture is being built; the
--- migration replaces it. Kept minimal on purpose -- no test asserts
--- against this version.
+-- Placeholder so the trigger above has a target while the fixture is
+-- built; the migrations replace it. No test asserts on this version.
 create or replace function public.reconcile_current_prayer_session(group_id_input uuid)
 returns void language plpgsql security definer set search_path = '' as $$
 begin
@@ -161,7 +157,6 @@ execute function public.reconcile_prayer_rotation_on_group_change();
 `
 
 export const GROUP_ID = 'bbbbbbbb-0000-4000-8000-000000000001'
-export const SECOND_GROUP_ID = 'bbbbbbbb-0000-4000-8000-000000000002'
 
 function uuidFor(prefix, n) {
   const hex = `00000000000${n}`.slice(-12)
@@ -169,19 +164,21 @@ function uuidFor(prefix, n) {
 }
 
 /**
- * Boot a fresh database, apply the migration verbatim, and return a
- * small API for driving dinners through the real RPCs.
+ * Boot a fresh database, apply the migration chain verbatim, and return
+ * a small API for driving dinners through the real RPCs.
  */
 export async function createTestDb() {
   const db = await PGlite.create()
   await db.exec(FIXTURE_SCHEMA)
 
-  const migrationSql = readFileSync(MIGRATION_PATH, 'utf8')
-  // Applied verbatim. If this throws, the migration itself is invalid
-  // SQL and every scenario below is meaningless -- which is the point.
-  await db.exec(migrationSql)
+  const migrationSql = MIGRATIONS.map(p => readFileSync(p, 'utf8'))
+  // Applied verbatim, in order. If any of these throws, the migration
+  // itself is invalid and every scenario below is meaningless -- which
+  // is the point.
+  for (const sql of migrationSql) await db.exec(sql)
 
   let actingAs = null
+  let dayOffset = 0
 
   const api = {
     db,
@@ -195,30 +192,41 @@ export async function createTestDb() {
 
     /** Pin the clock so dinner-date boundaries can be tested. */
     async setNow(iso) {
-      if (iso === null) {
-        await db.exec(`set test.now = ''`)
-      } else {
-        await db.exec(`set test.now = '${iso}'`)
-      }
+      await db.exec(iso === null ? `set test.now = ''` : `set test.now = '${iso}'`)
     },
 
     /**
-     * Create a group with `count` members, in a deterministic
-     * created_at order so prayer_order is predictable.
-     * Returns the member ids in that order.
+     * Move to the next dinner. The cross-dinner rotation is the actual
+     * feature, so almost every scenario needs this.
      */
-    async seedGroup({ count, groupId = GROUP_ID, timezone = 'America/Chicago' } = {}) {
+    async nextDay() {
+      dayOffset += 1
+      const d = new Date(Date.UTC(2026, 8, 15 + dayOffset, 23, 0, 0))
+      await api.setNow(d.toISOString())
+      return d.toISOString().slice(0, 10)
+    },
+
+    async startAtDay0() {
+      dayOffset = 0
+      await api.setNow('2026-09-15T23:00:00Z')
+    },
+
+    /**
+     * Create a group with `count` members in a deterministic
+     * created_at order, so the roster is predictable.
+     */
+    async seedGroup({ count, groupId = GROUP_ID, timezone } = {}) {
       const ids = Array.from({ length: count }, (_, i) => uuidFor('aaaaaaaa', i + 1))
       await db.query(
         `insert into public.groups (id, name, owner_id, timezone, rotation_cycle_started_at, created_at)
-         values ($1, 'Test Table', $2, $3, now() - interval '30 days', now() - interval '30 days')`,
-        [groupId, ids[0], timezone]
+         values ($1, 'Test Table', $2, coalesce($3, 'America/Chicago'), now() - interval '60 days', now() - interval '60 days')`,
+        [groupId, ids[0], timezone ?? null]
       )
       for (let i = 0; i < ids.length; i++) {
         await db.query(
           `insert into public.profiles (id, name, group_id, created_at)
-           values ($1, $2, $3, now() - interval '30 days' + ($4 || ' seconds')::interval)`,
-          [ids[i], `Member${i + 1}`, groupId, String(i)]
+           values ($1, $2, $3, now() - interval '60 days' + ($4 || ' seconds')::interval)`,
+          [ids[i], `M${i + 1}`, groupId, String(i)]
         )
       }
       await api.actAs(ids[0])
@@ -226,7 +234,7 @@ export async function createTestDb() {
     },
 
     /** Add `count` active dinners to the library. */
-    async seedDinners(count = 10) {
+    async seedDinners(count = 40) {
       for (let i = 0; i < count; i++) {
         await db.query(
           `insert into public.dinner_verses
@@ -238,13 +246,13 @@ export async function createTestDb() {
       }
     },
 
-    /** Add a brand-new member to the group (joins mid-dinner). */
+    /** Add a brand-new member to the group. */
     async addMember(n, groupId = GROUP_ID) {
       const id = uuidFor('aaaaaaaa', n)
       await db.query(
         `insert into public.profiles (id, name, group_id, created_at)
          values ($1, $2, $3, now())`,
-        [id, `Member${n}`, groupId]
+        [id, `M${n}`, groupId]
       )
       return id
     },
@@ -270,14 +278,15 @@ export async function createTestDb() {
     state(groupId = GROUP_ID) {
       return api.rpc('get_prayer_session_state', { group_id_input: groupId })
     },
-    prayed(expected, groupId = GROUP_ID) {
-      return api.rpc('complete_prayer_turn', {
-        group_id_input: groupId, expected_current_prayer_id: expected
+    /** "We prayed together" for the given expected leader. */
+    led(expected, groupId = GROUP_ID) {
+      return api.rpc('record_prayer_leader', {
+        group_id_input: groupId, expected_leader_id: expected
       })
     },
     pass(expected, groupId = GROUP_ID) {
       return api.rpc('pass_prayer_turn', {
-        group_id_input: groupId, expected_current_prayer_id: expected
+        group_id_input: groupId, expected_leader_id: expected
       })
     },
     setPassed(member, passed, groupId = GROUP_ID) {
@@ -291,7 +300,7 @@ export async function createTestDb() {
       })
     },
 
-    /** Raw row, for asserting on what was actually persisted. */
+    /** Raw row for tonight, for asserting on what was actually persisted. */
     async row(groupId = GROUP_ID) {
       const res = await db.query(
         `select gv.* from public.group_verse gv
@@ -316,6 +325,11 @@ export async function createTestDb() {
       return res.rows[0]
     },
 
+    /** The remembered leader for the NEXT dinner. */
+    async nextLeader(groupId = GROUP_ID) {
+      return (await api.group(groupId)).next_prayer_user_id
+    },
+
     get currentActor() { return actingAs },
 
     close() { return db.close() }
@@ -325,20 +339,28 @@ export async function createTestDb() {
 }
 
 /**
- * Run a whole dinner to completion by having ONE caller record every
- * turn -- the "one phone passed around the table" flow. Returns the
- * ordered list of member ids that were recorded as having prayed.
+ * Run one whole dinner: open it, and have the eligible leader lead.
+ * Returns the member recorded as that dinner's leader.
  */
-export async function prayEveryTurn(t, groupId = GROUP_ID) {
-  const order = []
-  // Bounded so a resolver bug becomes a failed assertion rather than a
-  // hung test.
-  for (let guard = 0; guard < 50; guard++) {
-    const s = await t.state(groupId)
-    if (s.all_prayed || s.current_prayer_id === null) break
-    const res = await t.prayed(s.current_prayer_id, groupId)
-    if (!res.recorded) throw new Error(`turn for ${s.current_prayer_id} was not recorded`)
-    order.push(s.current_prayer_id)
+export async function leadTonight(t, groupId = GROUP_ID) {
+  const s = await t.session(groupId)
+  if (s.prayer_complete) return s.prayer_leader_id
+  if (!s.current_prayer_id) return null
+  const r = await t.led(s.current_prayer_id, groupId)
+  if (!r.recorded) throw new Error(`prayer by ${s.current_prayer_id} was not recorded`)
+  return r.prayer_leader_id
+}
+
+/**
+ * Play `nights` consecutive dinners, each led by whoever the rotation
+ * offers, and return the ordered list of leaders. This is the feature
+ * under test: the family never has to remember whose turn it is.
+ */
+export async function playNights(t, nights, groupId = GROUP_ID) {
+  const leaders = []
+  for (let i = 0; i < nights; i++) {
+    if (i > 0) await t.nextDay()
+    leaders.push(await leadTonight(t, groupId))
   }
-  return order
+  return leaders
 }
