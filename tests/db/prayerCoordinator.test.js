@@ -1,16 +1,15 @@
 // The client coordination layer, driven against the REAL SQL.
 //
-// This is the test the previous suite did not have. prayerRotation
-// tests only ever checked a pure helper; nothing exercised the
-// sequence TablePage.jsx actually performs -- mutate, authoritatively
-// refresh, confirm the transition, and only then render or announce
-// anything. That missing coverage is exactly where the production bug
-// lived: the UI announced prayers that the database had refused.
+// This is the layer an earlier suite did not cover: the sequence
+// TablePage.jsx actually performs -- mutate, authoritatively refresh,
+// confirm the transition, and only then render or announce anything.
+// That gap is where a real production bug lived, where the UI announced
+// prayers the database had refused.
 //
 // createPrayerCoordinator() is wired here to the same PGlite database
 // the scenario matrix uses, so every assertion crosses the real
-// plpgsql. A thin wrapper lets transport faults (lost responses,
-// offline resyncs) be injected without faking the server's logic.
+// plpgsql. A thin wrapper injects transport faults (lost responses,
+// offline resyncs) without faking the server's logic.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { createTestDb, GROUP_ID } from './harness.mjs'
 import {
@@ -18,7 +17,7 @@ import {
   prayerStateFromRow,
   memberPrayerState,
   describeOutcome,
-  resolveCurrentTurn,
+  resolvePrayerLeader,
   OUTCOME,
   PRAYER_STATE
 } from '../../src/lib/prayerSession.js'
@@ -35,12 +34,11 @@ function makeRpc(testDb) {
       const mode = faults.failNext
       faults.failNext = null
       if (mode === 'before') {
-        // Never reached the server.
         return { data: null, error: new Error('network unreachable') }
       }
       if (mode === 'after') {
-        // The write COMMITTED and the response was lost on the way
-        // back -- indistinguishable from a failure, from the client.
+        // The write COMMITTED and the response was lost coming back --
+        // indistinguishable from a failure, from the client.
         await runRpc(testDb, name, args)
         return { data: null, error: new Error('socket closed') }
       }
@@ -67,13 +65,15 @@ async function runRpc(testDb, name, args) {
   return res.rows[0]
 }
 
+const NAMES = ['Steve', 'Kendyl', 'Mandy', 'Avery', 'Jude']
 const nameFor = id => {
   const i = ids.indexOf(id)
-  return i === -1 ? 'Someone' : `Member${i + 1}`
+  return i === -1 ? 'Someone' : NAMES[i]
 }
 
-async function setup(count = 3) {
-  await t.seedDinners(10)
+async function setup(count = 4) {
+  await t.seedDinners(20)
+  await t.startAtDay0()
   ids = await t.seedGroup({ count })
   coordinator = createPrayerCoordinator({ rpc: makeRpc(t), groupId: GROUP_ID })
   await coordinator.loadSession()
@@ -87,299 +87,355 @@ beforeEach(async () => {
 afterEach(async () => { await t.close() })
 
 describe('mutate -> authoritative refresh -> confirm', () => {
-  it('a genuine turn is confirmed and reports the real next person', async () => {
-    const [a, b, c] = await setup(3)
-    const res = await coordinator.completeTurn(a)
+  it('a recorded prayer completes the dinner and names the NEXT DINNER\'s leader', async () => {
+    const [steve, kendyl] = await setup(4)
+    const res = await coordinator.recordPrayer(steve)
 
     expect(res.outcome).toBe(OUTCOME.RECORDED)
-    expect(res.state.prayedMembers).toEqual([a])
-    expect(res.state.currentPrayerId).toBe(b)
-    expect(res.state.nextPrayerId).toBe(c)
-    expect(describeOutcome({ ...res, action: 'pray' }, nameFor))
-      .toBe('Member1 prayed. Member2 is up next. 🙏')
+    expect(res.state.prayerLeaderId).toBe(steve)
+    expect(res.state.prayerComplete).toBe(true)
+    // No second turn tonight -- the correction, visible at the client.
+    expect(res.state.currentPrayerId).toBeNull()
+    expect(res.state.nextLeaderId).toBe(kendyl)
+    expect(describeOutcome(res, nameFor))
+      .toBe('Steve led prayer tonight. Kendyl is up next time. 🙏')
   })
 
-  it('NEVER announces a prayer the database refused (the production bug)', async () => {
-    const [a, b, c] = await setup(3)
-    await coordinator.completeTurn(a)
-    await coordinator.completeTurn(b)
+  it('NEVER announces a prayer the database refused', async () => {
+    const [steve, kendyl] = await setup(4)
+    await coordinator.recordPrayer(steve)
 
-    // A device that never saw those two turns still believes it is a's
-    // turn. The old client announced "Member1 prayed. Member2 is up
-    // next" here, for a write that never happened.
-    const stale = await coordinator.completeTurn(a)
+    // A second device that never saw that still believes it is Steve's
+    // turn. It must not claim to have recorded anything.
+    const stale = await coordinator.recordPrayer(steve)
+    expect(stale.outcome).toBe(OUTCOME.ALREADY)  // this device did do it
 
+    // A device that did NOT cause it gets no credit at all.
+    const other = createPrayerCoordinator({ rpc: makeRpc(t), groupId: GROUP_ID })
+    const refused = await other.recordPrayer(steve)
+    expect(refused.outcome).toBe(OUTCOME.REFUSED)
+    expect(refused.state.prayerLeaderId).toBe(steve)
+    const msg = describeOutcome(refused, nameFor)
+    expect(msg).not.toMatch(/led prayer tonight\. Kendyl is up next/)
+    expect(msg).toBe('Steve already led prayer tonight. 🙏')
+    void kendyl
+  })
+
+  it('a stale device naming last night\'s leader is refused', async () => {
+    const [steve, kendyl] = await setup(4)
+    await coordinator.recordPrayer(steve)
+    await t.nextDay()
+    await coordinator.loadSession()
+
+    const stale = await coordinator.recordPrayer(steve)
     expect(stale.outcome).toBe(OUTCOME.REFUSED)
-    expect(stale.state.prayedMembers).toEqual([a, b])   // unchanged
-    expect(stale.state.currentPrayerId).toBe(c)
-
-    const message = describeOutcome({ ...stale, action: 'pray' }, nameFor)
-    expect(message).not.toMatch(/Member1 prayed/)
-    expect(message).toBe('Someone else already moved the table on — Member3 is up now.')
+    expect(stale.state.prayerLeaderId).toBeNull()
+    expect(stale.state.currentPrayerId).toBe(kendyl)
+    expect(describeOutcome(stale, nameFor))
+      .toBe('The table has already moved on — Kendyl is leading tonight.')
   })
 
   it('a double tap is benign and reports ALREADY, not success and not an error', async () => {
-    const [a, b] = await setup(3)
-    const first = await coordinator.completeTurn(a)
-    const second = await coordinator.completeTurn(a)
-
+    const [steve, kendyl] = await setup(4)
+    const first = await coordinator.recordPrayer(steve)
+    const second = await coordinator.recordPrayer(steve)
     expect(first.outcome).toBe(OUTCOME.RECORDED)
-    // The second tap's expected id is stale the instant the first
-    // lands, so the server refuses it -- and because a IS in
-    // prayed_members, the confirmation step still passes.
     expect(second.outcome).toBe(OUTCOME.ALREADY)
-    expect(second.state.prayedMembers).toEqual([a])
-    expect(second.state.currentPrayerId).toBe(b)
+    expect(second.state.prayerLeaderId).toBe(steve)
+    expect(second.state.nextLeaderId).toBe(kendyl)
   })
 
-  it('a tap after the night closed never re-announces an old turn', async () => {
-    const [a, b] = await setup(2)
-    await coordinator.completeTurn(a)
-    const closing = await coordinator.completeTurn(b)
-    expect(closing.state.allPrayed).toBe(true)
-    expect(describeOutcome({ ...closing, action: 'pray' }, nameFor))
-      .toBe('Everyone has had their turn tonight. 🙏')
+  it('two devices recording the same leader: only the winner claims it', async () => {
+    const [steve, kendyl] = await setup(4)
+    const one = createPrayerCoordinator({ rpc: makeRpc(t), groupId: GROUP_ID })
+    const two = createPrayerCoordinator({ rpc: makeRpc(t), groupId: GROUP_ID })
 
-    // A late tap naming a's long-finished turn is a stale view, not a
-    // duplicate of what this device last did.
-    const late = await coordinator.completeTurn(a)
-    expect(late.outcome).toBe(OUTCOME.REFUSED)
-    expect(late.state.prayedMembers).toEqual([a, b])
-    expect(describeOutcome({ ...late, action: 'pray' }, nameFor))
-      .toBe("Tonight's prayers are already complete. 🙏")
+    const seenByBoth = (await one.resync()).currentPrayerId
+    expect(seenByBoth).toBe(steve)
 
-    // Double-tapping the turn this device just completed stays benign.
-    const doubleTap = await coordinator.completeTurn(b)
-    expect(doubleTap.outcome).toBe(OUTCOME.ALREADY)
-  })
-
-  it('two devices completing the same turn: only the winner claims it', async () => {
-    const [a, b] = await setup(3)
-    const deviceOne = createPrayerCoordinator({ rpc: makeRpc(t), groupId: GROUP_ID })
-    const deviceTwo = createPrayerCoordinator({ rpc: makeRpc(t), groupId: GROUP_ID })
-
-    const seenByBoth = (await deviceOne.resync()).currentPrayerId
-    expect(seenByBoth).toBe(a)
-
-    const first = await deviceOne.completeTurn(seenByBoth)
-    const second = await deviceTwo.completeTurn(seenByBoth)
+    const first = await one.recordPrayer(seenByBoth)
+    const second = await two.recordPrayer(seenByBoth)
 
     expect(first.outcome).toBe(OUTCOME.RECORDED)
-    // Device two did not cause this and must not say it did.
     expect(second.outcome).toBe(OUTCOME.REFUSED)
-    expect(second.state.prayedMembers).toEqual([a])   // no double count
-    expect(second.state.currentPrayerId).toBe(b)
-    expect(describeOutcome({ ...second, action: 'pray' }, nameFor))
-      .not.toMatch(/Member1 prayed/)
+    expect(second.state.prayerLeaderId).toBe(steve)
+    expect(second.state.nextLeaderId).toBe(kendyl)   // advanced once
+    expect(describeOutcome(second, nameFor)).not.toMatch(/is up next time/)
+  })
+})
+
+describe('pass and restore through the coordinator', () => {
+  it('passing keeps the turn and offers tonight to a volunteer', async () => {
+    const [steve, kendyl] = await setup(4)
+    const res = await coordinator.passTurn(steve)
+
+    expect(res.outcome).toBe(OUTCOME.RECORDED)
+    expect(res.state.passedMembers).toEqual([steve])
+    expect(res.state.prayerLeaderId).toBeNull()
+    expect(res.state.absentMembers).toEqual([])
+    expect(res.state.prayerComplete).toBe(false)
+    // Tonight can still get to prayer...
+    expect(res.state.currentPrayerId).toBe(kendyl)
+    // ...but the rotation still belongs to Steve.
+    expect(res.state.nextLeaderId).toBe(steve)
+    expect(describeOutcome(res, nameFor))
+      .toBe("Steve passed tonight — Kendyl can lead if they'd like. 🙏")
+  })
+
+  it('the last eligible member passing leaves nobody, and says so', async () => {
+    const [steve, kendyl] = await setup(2)
+    await coordinator.passTurn(steve)
+    const res = await coordinator.passTurn(kendyl)
+    expect(res.outcome).toBe(OUTCOME.RECORDED)
+    expect(res.state.currentPrayerId).toBeNull()
+    expect(res.state.prayerComplete).toBe(false)
+    expect(describeOutcome(res, nameFor))
+      .toBe('Kendyl passed tonight. Kendyl leads again next time.')
+  })
+
+  it('a volunteer leading after a pass leaves the turn with the passer', async () => {
+    const [steve, kendyl] = await setup(4)
+    await coordinator.passTurn(steve)
+    const res = await coordinator.recordPrayer(kendyl)
+    expect(res.outcome).toBe(OUTCOME.RECORDED)
+    expect(res.state.prayerComplete).toBe(true)
+    expect(res.state.nextLeaderId).toBe(steve)
+    expect(describeOutcome(res, nameFor))
+      .toBe('Kendyl led prayer tonight. Steve is up next time. 🙏')
+  })
+
+  it('a stale pass is refused without claiming anything', async () => {
+    const [steve, kendyl] = await setup(4)
+    await coordinator.recordPrayer(steve)
+    const stale = await coordinator.passTurn(steve)
+    expect(stale.outcome).toBe(OUTCOME.REFUSED)
+    expect(stale.state.passedMembers).toEqual([])
+    void kendyl
+  })
+
+  it('restoring somebody who passed is confirmed by ABSENCE from passed_members', async () => {
+    const [steve, kendyl] = await setup(4)
+    await coordinator.passTurn(steve)
+    const restored = await coordinator.restorePassed(steve)
+
+    expect(restored.outcome).toBe(OUTCOME.RECORDED)
+    expect(restored.state.passedMembers).toEqual([])
+    expect(restored.state.currentPrayerId).toBe(steve)
+    expect(restored.state.nextLeaderId).toBe(steve)
+    void kendyl
+  })
+
+  it('marking absent and present are both confirmed against the real set', async () => {
+    const [steve, kendyl] = await setup(4)
+    const away = await coordinator.setAbsent(steve, true)
+    expect(away.outcome).toBe(OUTCOME.RECORDED)
+    expect(away.state.absentMembers).toEqual([steve])
+    expect(away.state.currentPrayerId).toBe(kendyl)
+    // An absence never moves the rotation.
+    expect(away.state.nextLeaderId).toBe(steve)
+
+    const back = await coordinator.setAbsent(steve, false)
+    expect(back.outcome).toBe(OUTCOME.RECORDED)
+    expect(back.state.absentMembers).toEqual([])
+    expect(back.state.currentPrayerId).toBe(steve)
   })
 })
 
 describe('transport faults', () => {
   it('a mutation that never reached the server reports FAILED and changes nothing', async () => {
-    const [a] = await setup(3)
+    const [steve] = await setup(4)
     faults.failNext = 'before'
 
-    const res = await coordinator.completeTurn(a)
+    const res = await coordinator.recordPrayer(steve)
     expect(res.outcome).toBe(OUTCOME.FAILED)
-    expect(res.state.prayedMembers).toEqual([])
-    expect(res.state.currentPrayerId).toBe(a)
-    expect(describeOutcome({ ...res, action: 'pray' }, nameFor))
+    expect(res.state.prayerLeaderId).toBeNull()
+    expect(res.state.currentPrayerId).toBe(steve)
+    expect(describeOutcome(res, nameFor))
       .toBe("That didn't save. Tap it again when you're ready.")
   })
 
   it('a mutation that COMMITTED but lost its response self-heals on the next action', async () => {
-    const [a, b] = await setup(3)
+    const [steve, kendyl] = await setup(4)
     faults.failNext = 'after'
 
-    const lost = await coordinator.completeTurn(a)
+    const lost = await coordinator.recordPrayer(steve)
     // The client cannot know it landed, so it must not claim success...
     expect(lost.outcome).toBe(OUTCOME.FAILED)
-    // ...but the resync inside the failure path still shows the truth.
-    expect(lost.state.prayedMembers).toEqual([a])
-    expect(lost.state.currentPrayerId).toBe(b)
+    // ...but the resync inside the failure path shows the truth.
+    expect(lost.state.prayerLeaderId).toBe(steve)
+    expect(lost.state.nextLeaderId).toBe(kendyl)
 
     // And the user's natural response -- tap again -- is safe.
-    const retry = await coordinator.completeTurn(a)
+    const retry = await coordinator.recordPrayer(steve)
     expect(retry.outcome).toBe(OUTCOME.ALREADY)
-    expect(retry.state.prayedMembers).toEqual([a])   // never duplicated
+    expect(retry.state.prayerLeaderId).toBe(steve)
+    expect(retry.state.nextLeaderId).toBe(kendyl)   // never advanced twice
   })
 
   it('when the resync read itself fails, the outcome is not over-claimed', async () => {
-    const [a, b] = await setup(3)
+    const [steve, kendyl] = await setup(4)
     faults.failResync = true
-
-    const res = await coordinator.completeTurn(a)
+    const res = await coordinator.recordPrayer(steve)
     // Falls back to the mutation's own server-computed row, which is
-    // enough to confirm a landed in prayed_members.
+    // still enough to confirm Steve is recorded as leader.
     expect(res.outcome).toBe(OUTCOME.RECORDED)
-    expect(res.state.currentPrayerId).toBe(b)
+    expect(res.state.nextLeaderId).toBe(kendyl)
   })
 
-  it('an offline resync after an offline mutation still reports FAILED without inventing state', async () => {
-    const [a] = await setup(3)
+  it('an offline resync after an offline mutation reports FAILED without inventing state', async () => {
+    const [steve] = await setup(4)
     faults.failNext = 'before'
     faults.failResync = true
-
-    const res = await coordinator.completeTurn(a)
+    const res = await coordinator.recordPrayer(steve)
     expect(res.outcome).toBe(OUTCOME.FAILED)
     expect(res.state).toBeNull()
   })
 })
 
-describe('pass and restore through the coordinator', () => {
-  it('passing is confirmed, and never recorded as a prayer', async () => {
-    const [a, b, c] = await setup(3)
-    const res = await coordinator.passTurn(a)
-
-    expect(res.outcome).toBe(OUTCOME.RECORDED)
-    expect(res.state.passedMembers).toEqual([a])
-    expect(res.state.prayedMembers).toEqual([])
-    expect(res.state.absentMembers).toEqual([])
-    expect(res.state.prayerTurnsCompleted).toBe(0)
-    expect(res.state.currentPrayerId).toBe(b)
-    expect(describeOutcome({ ...res, action: 'pass' }, nameFor))
-      .toBe('Member1 passed for tonight. Member2 is up next. 🙏')
-    void c
-  })
-
-  it('a stale pass is refused without claiming anything', async () => {
-    const [a, b] = await setup(3)
-    await coordinator.completeTurn(a)
-    const stale = await coordinator.passTurn(a)
-    expect(stale.outcome).toBe(OUTCOME.REFUSED)
-    expect(stale.state.passedMembers).toEqual([])
-    expect(stale.state.currentPrayerId).toBe(b)
-  })
-
-  it('restoring a passed member is confirmed by ABSENCE from passed_members', async () => {
-    const [a, b] = await setup(3)
-    await coordinator.passTurn(a)
-    const restored = await coordinator.restorePassed(a)
-
-    expect(restored.outcome).toBe(OUTCOME.RECORDED)
-    expect(restored.state.passedMembers).toEqual([])
-    expect(restored.state.currentPrayerId).toBe(a)   // exact spot back
-    expect(restored.state.nextPrayerId).toBe(b)
-  })
-
-  it('marking absent and present are both confirmed against the real set', async () => {
-    const [a, b] = await setup(3)
-    const away = await coordinator.setAbsent(a, true)
-    expect(away.outcome).toBe(OUTCOME.RECORDED)
-    expect(away.state.absentMembers).toEqual([a])
-    expect(away.state.currentPrayerId).toBe(b)
-
-    const back = await coordinator.setAbsent(a, false)
-    expect(back.outcome).toBe(OUTCOME.RECORDED)
-    expect(back.state.absentMembers).toEqual([])
-    expect(back.state.currentPrayerId).toBe(a)
-  })
-})
-
 describe('the Realtime mirror agrees with the server', () => {
   it('interpreting a raw row matches get_prayer_session_state exactly', async () => {
-    const [a, b, c, d] = await setup(4)
-    // Walk the dinner through a deliberately messy sequence and check
-    // the JS interpretation against the SQL at every single step.
+    const [steve, kendyl, mandy, avery] = await setup(4)
     const steps = [
-      () => coordinator.completeTurn(a),
-      () => coordinator.setAbsent(c, true),
-      () => coordinator.passTurn(b),
-      () => coordinator.setAbsent(c, false),
-      () => coordinator.completeTurn(c),
-      () => coordinator.completeTurn(d)
+      () => coordinator.setAbsent(mandy, true),
+      () => coordinator.passTurn(steve),
+      () => coordinator.setAbsent(mandy, false),
+      () => coordinator.restorePassed(steve),
+      () => coordinator.passTurn(steve),
+      () => coordinator.recordPrayer(kendyl)
     ]
 
     for (const step of steps) {
       await step()
       const authoritative = await coordinator.resync()
-      const fromRow = prayerStateFromRow(await t.row())
+      const fromRow = prayerStateFromRow(await t.row(), authoritative.nextLeaderId)
       expect(fromRow.currentPrayerId).toBe(authoritative.currentPrayerId)
-      expect(fromRow.nextPrayerId).toBe(authoritative.nextPrayerId)
-      expect(fromRow.allPrayed).toBe(authoritative.allPrayed)
-      expect(fromRow.pendingCount).toBe(authoritative.pendingCount)
-      expect(fromRow.prayedMembers).toEqual(authoritative.prayedMembers)
+      expect(fromRow.prayerLeaderId).toBe(authoritative.prayerLeaderId)
+      expect(fromRow.prayerComplete).toBe(authoritative.prayerComplete)
       expect(fromRow.passedMembers).toEqual(authoritative.passedMembers)
       expect(fromRow.absentMembers).toEqual(authoritative.absentMembers)
     }
+    void avery
   })
 
-  it('agrees with the server across exhaustive absent/prayed/passed combinations', async () => {
-    // Property check over every partition of a 4-member roster into the
-    // three identity sets. This is what stops the JS mirror drifting
-    // from resolve_current_turn() the way the SQL itself drifted in
-    // July -- a drift no hand-written example set would have caught.
-    const order = ['11111111-0000-4000-8000-000000000001',
-                   '22222222-0000-4000-8000-000000000002',
-                   '33333333-0000-4000-8000-000000000003',
-                   '44444444-0000-4000-8000-000000000004']
+  it('agrees with the server across every absent/passed combination', async () => {
+    // Property check over every partition of a 5-member order into
+    // absent / passed / eligible. This is what stops the JS mirror
+    // drifting from resolve_prayer_leader() the way the SQL itself
+    // drifted before -- a drift no hand-written example set would catch.
+    const order = Array.from({ length: 5 }, (_, i) =>
+      `${i + 1}${i + 1}${i + 1}${i + 1}${i + 1}${i + 1}${i + 1}${i + 1}-0000-4000-8000-00000000000${i + 1}`)
     let checked = 0
-    for (let mask = 0; mask < 4 ** 4; mask++) {
-      const absent = [], prayed = [], passed = []
-      for (let i = 0; i < 4; i++) {
-        const slot = Math.floor(mask / 4 ** i) % 4
-        if (slot === 1) prayed.push(order[i])
+    for (let mask = 0; mask < 3 ** 5; mask++) {
+      const absent = [], passed = []
+      for (let i = 0; i < 5; i++) {
+        const slot = Math.floor(mask / 3 ** i) % 3
+        if (slot === 1) absent.push(order[i])
         else if (slot === 2) passed.push(order[i])
-        else if (slot === 3) absent.push(order[i])
       }
       const sql = await t.db.query(
-        `select public.resolve_current_turn($1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[]) as cur,
-                (select pending_count from public.derive_prayer_state(
-                   $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], false)) as pending`,
-        [order, absent, prayed, passed]
+        `select public.resolve_prayer_leader($1::uuid[], $2::uuid[], $3::uuid[]) as leader`,
+        [order, absent, passed]
       )
-      expect(resolveCurrentTurn(order, absent, prayed, passed)).toBe(sql.rows[0].cur)
-      const js = prayerStateFromRow({
-        id: 'x', prayer_order: order, absent_members: absent,
-        prayed_members: prayed, passed_members: passed, rotation_advanced: false
-      })
-      expect(js.pendingCount).toBe(sql.rows[0].pending)
+      expect(resolvePrayerLeader(order, absent, passed)).toBe(sql.rows[0].leader)
       checked++
     }
-    expect(checked).toBe(256)
+    expect(checked).toBe(243)
   })
 
-  it('a closed night in a raw row exposes no current or next turn', async () => {
-    const [a, b] = await setup(2)
-    await coordinator.completeTurn(a)
-    await coordinator.completeTurn(b)
+  it('agrees with the server on the advancement rule across every pass combination', async () => {
+    // next_leader_after() IS the feature. Check the JS-visible result
+    // against the SQL for every possible set of passers and every
+    // possible leader.
+    const order = Array.from({ length: 4 }, (_, i) =>
+      `${i + 1}${i + 1}${i + 1}${i + 1}${i + 1}${i + 1}${i + 1}${i + 1}-0000-4000-8000-00000000000${i + 1}`)
+    for (let mask = 0; mask < 16; mask++) {
+      const passed = order.filter((_, i) => (mask >> i) & 1)
+      for (const leader of order) {
+        const sql = await t.db.query(
+          `select public.next_leader_after($1::uuid[], $2::uuid[], $3::uuid) as next`,
+          [order, passed, leader]
+        )
+        const expected = passed.length
+          ? passed[0]
+          : order[(order.indexOf(leader) + 1) % order.length]
+        expect(sql.rows[0].next).toBe(expected)
+      }
+    }
+  })
+
+  it('a completed dinner in a raw row exposes no turn', async () => {
+    const [steve] = await setup(2)
+    await coordinator.recordPrayer(steve)
     const fromRow = prayerStateFromRow(await t.row())
-    expect(fromRow.allPrayed).toBe(true)
+    expect(fromRow.prayerComplete).toBe(true)
     expect(fromRow.currentPrayerId).toBeNull()
-    expect(fromRow.nextPrayerId).toBeNull()
+    expect(fromRow.prayerLeaderId).toBe(steve)
   })
 
   it('an uppercase uuid in a payload resolves to the same person', async () => {
     // Realtime payloads and RPC responses have differed in case before;
-    // a naive string compare would strand the rotation on someone who
-    // has already prayed.
-    const [a, b] = await setup(3)
-    await coordinator.completeTurn(a)
+    // a naive compare would strand a dinner on somebody already done.
+    const [steve, kendyl] = await setup(4)
+    await coordinator.passTurn(steve)
     const row = await t.row()
     const shouty = {
       ...row,
-      prayed_members: row.prayed_members.map(x => x.toUpperCase()),
+      passed_members: row.passed_members.map(x => x.toUpperCase()),
       prayer_order: row.prayer_order.map(x => x.toUpperCase())
     }
     const state = prayerStateFromRow(shouty)
-    expect(state.currentPrayerId.toLowerCase()).toBe(b)
-    expect(memberPrayerState(a, state)).toBe(PRAYER_STATE.PRAYED)
+    expect(state.currentPrayerId.toLowerCase()).toBe(kendyl)
+    expect(memberPrayerState(steve, state)).toBe(PRAYER_STATE.PASSED)
   })
 })
 
 describe('per-member display state', () => {
-  it('classifies all four states, with PRAYED winning over a later absence', async () => {
-    const [a, b, c, d] = await setup(4)
-    await coordinator.completeTurn(a)
-    await coordinator.setAbsent(a, true)   // prayed, then stepped away
-    await coordinator.passTurn(b)
-    await coordinator.setAbsent(c, true)
+  it('classifies all four states, with LED winning over a later absence', async () => {
+    const [steve, kendyl, mandy, avery] = await setup(4)
+    await coordinator.passTurn(steve)
+    await coordinator.setAbsent(mandy, true)
+    await coordinator.recordPrayer(kendyl)
+    await coordinator.setAbsent(kendyl, true)   // led, then left the table
     const state = await coordinator.resync()
 
-    expect(memberPrayerState(a, state)).toBe(PRAYER_STATE.PRAYED)
-    expect(memberPrayerState(b, state)).toBe(PRAYER_STATE.PASSED)
-    expect(memberPrayerState(c, state)).toBe(PRAYER_STATE.ABSENT)
-    expect(memberPrayerState(d, state)).toBe(PRAYER_STATE.PENDING)
-    expect(state.currentPrayerId).toBe(d)
+    expect(memberPrayerState(kendyl, state)).toBe(PRAYER_STATE.LED)
+    expect(memberPrayerState(steve, state)).toBe(PRAYER_STATE.PASSED)
+    expect(memberPrayerState(mandy, state)).toBe(PRAYER_STATE.ABSENT)
+    expect(memberPrayerState(avery, state)).toBe(PRAYER_STATE.PENDING)
+    expect(state.prayerComplete).toBe(true)
+    expect(state.currentPrayerId).toBeNull()
+  })
+})
+
+describe('multi-night behaviour through the client', () => {
+  it('four nights of leaders come back in rotation order', async () => {
+    const [steve, kendyl, mandy, avery] = await setup(4)
+    const leaders = []
+    for (let night = 0; night < 5; night++) {
+      if (night > 0) {
+        await t.nextDay()
+        await coordinator.loadSession()
+      }
+      const s = await coordinator.resync()
+      const r = await coordinator.recordPrayer(s.currentPrayerId)
+      expect(r.outcome).toBe(OUTCOME.RECORDED)
+      leaders.push(r.state.prayerLeaderId)
+    }
+    expect(leaders).toEqual([steve, kendyl, mandy, avery, steve])
+  })
+
+  it('a pass on night two means the same person leads on night three', async () => {
+    const [steve, kendyl] = await setup(4)
+    await coordinator.recordPrayer(steve)
+
+    await t.nextDay()
+    let s = await coordinator.loadSession()
+    expect(s.state.currentPrayerId).toBe(kendyl)
+    await coordinator.passTurn(kendyl)
+
+    await t.nextDay()
+    s = await coordinator.loadSession()
+    expect(s.state.currentPrayerId).toBe(kendyl)
+    expect(s.state.passedMembers).toEqual([])
   })
 })

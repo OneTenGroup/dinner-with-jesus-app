@@ -57,12 +57,12 @@ export default function TablePage({ onLeaveTable }) {
   const [showChurchCTA, setShowChurchCTA] = useState(false)
   const [showPrayerOverlay, setShowPrayerOverlay] = useState(false)
   // ONE piece of prayer state, always the whole authoritative picture:
-  // the frozen roster plus the three identity sets (prayed / passed /
-  // absent) and the server's own derived current/next/all_prayed. It is
-  // only ever replaced wholesale by something authoritative -- a
-  // coordinator result, a resync, or a Realtime row interpreted with
-  // the server's own rules. Nothing in this component derives whose
-  // turn it is, and nothing mutates a single field in isolation.
+  // tonight's frozen order, who is absent, who passed, who actually
+  // LED, and the server's own derived eligible leader plus the next
+  // DINNER's leader. Replaced only wholesale by something
+  // authoritative -- a coordinator result, a resync, or a Realtime row
+  // interpreted with the server's own rules. Nothing in this component
+  // works out who leads, and nothing mutates a single field alone.
   const [prayerState, setPrayerState] = useState(null)
   const [markingAbsent, setMarkingAbsent] = useState(null) // member id currently being toggled, or null
   const [markingPrayer, setMarkingPrayer] = useState(false)
@@ -152,8 +152,10 @@ export default function TablePage({ onLeaveTable }) {
         // only the raw row, interpreted with the server's own rules.
         if (!row) return
         if (sessionIdRef.current && row.id !== sessionIdRef.current) return
-        const state = coordinator.applyRealtimeRow(row)
-        if (state) setPrayerState(state)
+        // A group_verse payload cannot carry next_leader_id -- that
+        // lives on the groups table -- so the last known value is
+        // carried through rather than blanking "up next time".
+        setPrayerState(prev => coordinator.applyRealtimeRow(row, prev?.nextLeaderId) ?? prev)
       },
       onNeedsResync: () => { resyncPrayerState() }
     })
@@ -203,8 +205,8 @@ export default function TablePage({ onLeaveTable }) {
       setPrayerState(state)
       track('verse_loaded', { verse_ref: dinnerVerse.verse_ref })
 
-      if (state.allPrayed) {
-        showToast("Your family already completed tonight's dinner. 🙏")
+      if (state.prayerComplete) {
+        showToast(`${nameFor(state.prayerLeaderId)} already led prayer tonight. 🙏`)
       }
 
       // verseDate is the canonical dinner date the RPC already computed
@@ -277,7 +279,7 @@ export default function TablePage({ onLeaveTable }) {
         sessionIdRef.current = result.state.sessionId ?? sessionIdRef.current
         setPrayerState(result.state)
       }
-      if (result.outcome === OUTCOME.RECORDED && result.state?.allPrayed) {
+      if (result.outcome === OUTCOME.RECORDED && result.state?.prayerComplete) {
         track('prayer_completed', { member_count: result.state.prayerOrder.length })
       }
       showToast(describeOutcome({ ...result, action }, nameFor))
@@ -288,14 +290,16 @@ export default function TablePage({ onLeaveTable }) {
     setMarkingPrayer(false)
   }
 
-  function nextPrayer() {
-    if (allPrayed || !currentPrayerId) return // nothing to complete
+  // Records tonight's ONE leader. This is what completes the dinner
+  // and advances the cross-dinner rotation.
+  function recordPrayer() {
+    if (prayerComplete || !currentPrayerId) return
     const expected = currentPrayerId
-    return runPrayerAction('pray', () => coordinator.completeTurn(expected))
+    return runPrayerAction('pray', () => coordinator.recordPrayer(expected))
   }
 
   function passPrayer() {
-    if (allPrayed || !currentPrayerId) return
+    if (prayerComplete || !currentPrayerId) return
     const expected = currentPrayerId
     // Records a genuine PASSED state -- never a prayer (which would lie
     // about prayer) and never an absence (which would lie about
@@ -421,15 +425,26 @@ export default function TablePage({ onLeaveTable }) {
   // Read straight off the authoritative state the server resolved.
   // Nothing here works out whose turn it is; only name lookups happen
   // at render time.
+  // Tonight has exactly one leader. currentPrayerId is whoever is
+  // eligible to lead and becomes null the moment somebody does;
+  // nextLeaderId is the NEXT DINNER's leader, never a second turn.
   const currentPrayerId = prayerState?.currentPrayerId ?? null
-  const nextPrayerId = prayerState?.nextPrayerId ?? null
-  const allPrayed = !!prayerState?.allPrayed
+  const prayerLeaderId = prayerState?.prayerLeaderId ?? null
+  const nextLeaderId = prayerState?.nextLeaderId ?? null
+  const prayerComplete = !!prayerState?.prayerComplete
   const currentPrayer = currentPrayerId ? nameFor(currentPrayerId) : null
-  const nextMember = nextPrayerId ? nameFor(nextPrayerId) : null
+  const prayerLeader = prayerLeaderId ? nameFor(prayerLeaderId) : null
+  // Only worth naming once tonight is settled, and never if it is the
+  // same person again (a solo table).
+  const nextLeader = (prayerComplete && nextLeaderId && nextLeaderId !== prayerLeaderId)
+    ? nameFor(nextLeaderId)
+    : null
   // "Nobody eligible right now" is a genuinely different state from
   // "everyone has had their turn", and the screen must say so -- the
   // old client collapsed both into "your turn to pray".
-  const nobodyPresent = !allPrayed && !currentPrayerId
+  // Nobody eligible is a genuinely different state from "somebody led".
+  const nobodyEligible = !prayerComplete && !currentPrayerId
+  const someonePassed = (prayerState?.passedMembers?.length ?? 0) > 0
 
   const goldAccent = { position: 'absolute', top: 0, left: 0, right: 0, height: '2px', background: 'linear-gradient(90deg, var(--gold), transparent)' }
   // cardBase: the Verse -> Conversation -> Prayer sequence itself --
@@ -515,10 +530,10 @@ export default function TablePage({ onLeaveTable }) {
               const state = memberPrayerState(p.id, prayerState)
               const isAbsent = state === PRAYER_STATE.ABSENT
               const isPassed = state === PRAYER_STATE.PASSED
-              const isPrayed = state === PRAYER_STATE.PRAYED
-              const isCurrent = p.id === currentPrayerId && !allPrayed
-              const suffix = isPrayed ? ' · prayed 🙏'
-                : isPassed ? ' · passed'
+              const isLed = state === PRAYER_STATE.LED
+              const isCurrent = p.id === currentPrayerId && !prayerComplete
+              const suffix = isLed ? ' · led prayer 🙏'
+                : isPassed ? ' · passed tonight'
                 : isAbsent ? ' · Not Here'
                 : ''
               // Tapping a passed member puts them back in the rotation;
@@ -538,6 +553,7 @@ export default function TablePage({ onLeaveTable }) {
                   style={{
                     fontSize: '12px',
                     color: (isAbsent || isPassed) ? 'var(--silver)' : 'var(--cream)',
+                    fontWeight: isLed ? 600 : 400,
                     background: isCurrent ? 'var(--gold-soft)' : (isAbsent || isPassed) ? 'var(--bg3)' : 'var(--bg4)',
                     border: `0.5px solid ${isCurrent ? 'var(--border-gold)' : 'var(--border)'}`,
                     borderRadius: 999,
@@ -610,21 +626,31 @@ export default function TablePage({ onLeaveTable }) {
         <div style={goldAccent} />
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
           <span style={{ ...sectionTitle, marginBottom: 0 }}>Prayer</span>
-          {allPrayed ? (
-            <span style={{ fontSize: '11px', color: 'var(--gold)', background: 'var(--gold-soft)', padding: '2px 10px', borderRadius: 999 }}>Everyone prayed 🙏</span>
-          ) : nobodyPresent ? (
-            <span style={{ fontSize: '11px', color: 'var(--silver)', background: 'var(--bg3)', padding: '2px 10px', borderRadius: 999 }}>No one present</span>
-          ) : nextMember ? (
-            <span style={{ fontSize: '11px', color: 'var(--gold)', background: 'var(--gold-soft)', padding: '2px 10px', borderRadius: 999 }}>Next: {nextMember}</span>
-          ) : null}
+          {prayerComplete ? (
+            <span style={{ fontSize: '11px', color: 'var(--gold)', background: 'var(--gold-soft)', padding: '2px 10px', borderRadius: 999 }}>Prayer complete 🙏</span>
+          ) : nobodyEligible ? (
+            <span style={{ fontSize: '11px', color: 'var(--silver)', background: 'var(--bg3)', padding: '2px 10px', borderRadius: 999 }}>No one to lead</span>
+          ) : (
+            <span style={{ fontSize: '11px', color: 'var(--gold)', background: 'var(--gold-soft)', padding: '2px 10px', borderRadius: 999 }}>Tonight's leader</span>
+          )}
         </div>
         <p style={{ fontFamily: 'Lora, serif', fontSize: '0.95rem', color: 'var(--white)', marginBottom: '0.35rem' }}>
-          {allPrayed
-            ? "Tonight's prayers are complete."
+          {prayerComplete
+            ? "Tonight's prayers are complete. 🙏"
             : currentPrayer
               ? `${currentPrayer}'s turn to pray`
-              : 'No one is currently marked present. Tap a family member above to add them back.'}
+              : someonePassed
+                ? 'No one else is here to lead tonight. Tap a name above to bring them back.'
+                : 'No one is marked present. Tap a family member above to add them back.'}
         </p>
+        {/* Who led, and who has it next TIME -- never a second turn
+            tonight. This one line is the whole feature: the family
+            does not have to remember whose turn comes next. */}
+        {prayerComplete && (
+          <p style={{ fontSize: '12px', color: 'var(--silver)', marginBottom: '0.35rem' }}>
+            {prayerLeader} led prayer tonight.{nextLeader ? ` ${nextLeader} is up next time.` : ''}
+          </p>
+        )}
         <div style={{ background: 'var(--bg3)', borderRadius: 10, padding: '1.1rem', marginBottom: '0.875rem', border: '0.5px solid var(--border)' }}>
           <p style={{ fontFamily: 'Lora, serif', fontSize: '15px', fontStyle: 'italic', color: 'var(--cream)', lineHeight: 1.85 }}>
             {getPrayer()}
@@ -632,14 +658,15 @@ export default function TablePage({ onLeaveTable }) {
           <p style={{ fontSize: '11px', color: 'var(--silver)', textAlign: 'right', marginTop: '0.5rem' }}>— Amen 🙏</p>
         </div>
         <div className="btn-row">
-          <button className="btn btn-green" onClick={nextPrayer} disabled={allPrayed || !currentPrayerId || markingPrayer} style={{ opacity: (allPrayed || !currentPrayerId || markingPrayer) ? 0.6 : 1 }}>
-            {allPrayed ? '🙏 All prayed' : !currentPrayerId ? 'No one present' : '✓ We prayed together'}
+          <button className="btn btn-green" onClick={recordPrayer} disabled={prayerComplete || !currentPrayerId || markingPrayer} style={{ opacity: (prayerComplete || !currentPrayerId || markingPrayer) ? 0.6 : 1 }}>
+            {prayerComplete ? '🙏 Prayer complete' : !currentPrayerId ? 'No one to lead' : '✓ We prayed together'}
           </button>
           <button className="btn" onClick={() => setShowPrayerOverlay(true)}>📖 Full prayer</button>
         </div>
-        {/* Nobody is ever forced to pray. Passing is recorded as its own
-            state -- not as a prayer, and not as an absence. */}
-        {!allPrayed && currentPrayerId && (
+        {/* Nobody is ever forced to lead. A pass is recorded as its own
+            state -- not a prayer, not an absence -- and keeps that
+            person's place in the rotation for the next dinner. */}
+        {!prayerComplete && currentPrayerId && (
           <button
             className="btn"
             onClick={passPrayer}

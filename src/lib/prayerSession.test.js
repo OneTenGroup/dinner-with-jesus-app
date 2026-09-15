@@ -1,27 +1,26 @@
 // Subscription lifecycle and pure-helper coverage.
 //
-// The state machine itself is tested against real PostgreSQL in
-// tests/db/. What is left here is the Realtime channel contract, which
-// has no database component at all -- and which is where a real
-// production failure lived: a channel that reported SUBSCRIBED while
-// being torn down, on a device that then never learned about another
-// phone's prayers for the rest of the night.
+// The rotation itself is tested against real PostgreSQL in tests/db/.
+// What is left here is the Realtime channel contract, which has no
+// database component -- and which is where a real production failure
+// lived: a channel that reported SUBSCRIBED while being torn down, on a
+// device that then never learned about another phone's prayers.
 import { describe, it, expect, vi } from 'vitest'
 import {
   createPrayerChannel,
   createPrayerCoordinator,
   prayerStateFromRow,
   memberPrayerState,
-  resolveCurrentTurn,
+  resolvePrayerLeader,
   normalizePrayerState,
   describeOutcome,
   PRAYER_STATE,
   OUTCOME
 } from './prayerSession.js'
 
-const A = '11111111-0000-4000-8000-000000000001'
-const B = '22222222-0000-4000-8000-000000000002'
-const C = '33333333-0000-4000-8000-000000000003'
+const STEVE = '11111111-0000-4000-8000-000000000001'
+const KENDYL = '22222222-0000-4000-8000-000000000002'
+const MANDY = '33333333-0000-4000-8000-000000000003'
 
 /** Minimal stand-in for supabase's realtime client. */
 function fakeSupabase() {
@@ -54,10 +53,10 @@ function emit(ch, event, row) {
 describe('createPrayerChannel', () => {
   it('gives every subscription a unique topic, so a leave can never race a join', () => {
     // The old code named the channel group_verse:<group_id>. When the
-    // effect re-ran (sessionId going null -> value), it removed and
-    // re-created the SAME topic in one tick, and the in-flight leave
-    // could tear down the fresh join while .subscribe() still reported
-    // success -- deafening that device silently.
+    // effect re-ran it removed and re-created the SAME topic in one
+    // tick, and the in-flight leave could tear down the fresh join
+    // while .subscribe() still reported success -- silently deafening
+    // that device for the rest of the night.
     const supabase = fakeSupabase()
     const first = createPrayerChannel({ supabase, groupId: 'g1', onRow() {} })
     const second = createPrayerChannel({ supabase, groupId: 'g1', onRow() {} })
@@ -79,8 +78,8 @@ describe('createPrayerChannel', () => {
     const supabase = fakeSupabase()
     const onRow = vi.fn()
     createPrayerChannel({ supabase, groupId: 'g1', onRow })
-    emit(supabase.channels[0], 'UPDATE', { id: 's1', prayer_order: [A] })
-    expect(onRow).toHaveBeenCalledWith({ id: 's1', prayer_order: [A] })
+    emit(supabase.channels[0], 'UPDATE', { id: 's1', prayer_order: [STEVE] })
+    expect(onRow).toHaveBeenCalledWith({ id: 's1', prayer_order: [STEVE] })
   })
 
   it('treats a new dinner row as "reload everything", not a patch', () => {
@@ -133,70 +132,71 @@ describe('createPrayerChannel', () => {
   })
 })
 
-describe('resolveCurrentTurn', () => {
-  it('returns the first member who is neither prayed, passed nor absent', () => {
-    expect(resolveCurrentTurn([A, B, C], [], [], [])).toBe(A)
-    expect(resolveCurrentTurn([A, B, C], [], [A], [])).toBe(B)
+describe('resolvePrayerLeader', () => {
+  it('returns the first member who is neither absent nor has passed', () => {
+    expect(resolvePrayerLeader([STEVE, KENDYL, MANDY], [], [])).toBe(STEVE)
+    expect(resolvePrayerLeader([STEVE, KENDYL, MANDY], [STEVE], [])).toBe(KENDYL)
+    expect(resolvePrayerLeader([STEVE, KENDYL, MANDY], [], [STEVE])).toBe(KENDYL)
   })
 
-  it('skips absent and passed members alike', () => {
-    expect(resolveCurrentTurn([A, B, C], [A], [], [B])).toBe(C)
-    expect(resolveCurrentTurn([A, B, C], [B], [A], [])).toBe(C)
-  })
-
-  it('lets a member reclaim their exact spot once they are no longer excluded', () => {
-    expect(resolveCurrentTurn([A, B, C], [B], [A], [])).toBe(C)
-    expect(resolveCurrentTurn([A, B, C], [], [A], [])).toBe(B)
+  it('skips several absent or passed members in a row', () => {
+    expect(resolvePrayerLeader([STEVE, KENDYL, MANDY], [STEVE], [KENDYL])).toBe(MANDY)
+    expect(resolvePrayerLeader([STEVE, KENDYL, MANDY], [STEVE, KENDYL], [])).toBe(MANDY)
   })
 
   it('returns null when nobody is eligible, and for an empty roster', () => {
-    expect(resolveCurrentTurn([A, B], [B], [A], [])).toBeNull()
-    expect(resolveCurrentTurn([A, B], [], [], [A, B])).toBeNull()
-    expect(resolveCurrentTurn([], [], [], [])).toBeNull()
+    expect(resolvePrayerLeader([STEVE, KENDYL], [STEVE], [KENDYL])).toBeNull()
+    expect(resolvePrayerLeader([STEVE, KENDYL], [], [STEVE, KENDYL])).toBeNull()
+    expect(resolvePrayerLeader([], [], [])).toBeNull()
   })
 
   it('tolerates missing arrays rather than throwing on a partial payload', () => {
-    expect(resolveCurrentTurn([A, B], undefined, undefined, undefined)).toBe(A)
-    expect(resolveCurrentTurn(undefined, [], [], [])).toBeNull()
+    expect(resolvePrayerLeader([STEVE, KENDYL], undefined, undefined)).toBe(STEVE)
+    expect(resolvePrayerLeader(undefined, [], [])).toBeNull()
   })
 })
 
 describe('prayerStateFromRow', () => {
-  it('derives current, next and pending from a raw row', () => {
+  it('offers the eligible leader while nobody has led', () => {
     const s = prayerStateFromRow({
-      id: 's1', prayer_order: [A, B, C],
-      absent_members: [], prayed_members: [A], passed_members: [],
-      rotation_advanced: false
+      id: 's1', prayer_order: [STEVE, KENDYL, MANDY],
+      absent_members: [STEVE], passed_members: [], prayer_leader_id: null
     })
-    expect(s.currentPrayerId).toBe(B)
-    expect(s.nextPrayerId).toBe(C)
-    expect(s.pendingCount).toBe(2)
-    expect(s.allPrayed).toBe(false)
+    expect(s.currentPrayerId).toBe(KENDYL)
+    expect(s.prayerComplete).toBe(false)
+    expect(s.prayerLeaderId).toBeNull()
   })
 
-  it('exposes no turn at all once rotation_advanced is set', () => {
+  it('offers NO turn at all once somebody has led', () => {
+    // The single most important behaviour of the correction.
     const s = prayerStateFromRow({
-      id: 's1', prayer_order: [A, B],
-      absent_members: [], prayed_members: [A, B], passed_members: [],
-      rotation_advanced: true
+      id: 's1', prayer_order: [STEVE, KENDYL, MANDY],
+      absent_members: [], passed_members: [], prayer_leader_id: STEVE
     })
-    expect(s.allPrayed).toBe(true)
+    expect(s.prayerComplete).toBe(true)
     expect(s.currentPrayerId).toBeNull()
-    expect(s.nextPrayerId).toBeNull()
+    expect(s.prayerLeaderId).toBe(STEVE)
   })
 
-  it('distinguishes "nobody present" from "everyone prayed"', () => {
-    // Both have no current person; only one of them is complete. The
-    // old client could not tell these apart and showed "your turn to
-    // pray" for both.
+  it('distinguishes "nobody eligible" from "somebody led"', () => {
     const nobodyHere = prayerStateFromRow({
-      id: 's1', prayer_order: [A, B],
-      absent_members: [A, B], prayed_members: [], passed_members: [],
-      rotation_advanced: false
+      id: 's1', prayer_order: [STEVE, KENDYL],
+      absent_members: [STEVE, KENDYL], passed_members: [], prayer_leader_id: null
     })
     expect(nobodyHere.currentPrayerId).toBeNull()
-    expect(nobodyHere.allPrayed).toBe(false)
-    expect(nobodyHere.pendingCount).toBe(0)
+    expect(nobodyHere.prayerComplete).toBe(false)
+  })
+
+  it('carries the previous next-leader through, since the row cannot know it', () => {
+    // next_leader_id lives on the groups table, not group_verse, so a
+    // Realtime payload can never supply it. Keeping the last known
+    // value is better than blanking "Kendyl is up next time".
+    const s = prayerStateFromRow({
+      id: 's1', prayer_order: [STEVE], absent_members: [],
+      passed_members: [], prayer_leader_id: STEVE
+    }, KENDYL)
+    expect(s.nextLeaderId).toBe(KENDYL)
+    expect(prayerStateFromRow({ id: 's1', prayer_order: [STEVE] }).nextLeaderId).toBeNull()
   })
 
   it('returns null for a missing row', () => {
@@ -206,28 +206,32 @@ describe('prayerStateFromRow', () => {
 
 describe('memberPrayerState', () => {
   const state = {
-    prayedMembers: [A], passedMembers: [B], absentMembers: [C, A]
+    prayerLeaderId: STEVE,
+    passedMembers: [KENDYL],
+    absentMembers: [MANDY, STEVE]
   }
 
   it('classifies each of the four states', () => {
-    expect(memberPrayerState(A, state)).toBe(PRAYER_STATE.PRAYED)   // prayed beats absent
-    expect(memberPrayerState(B, state)).toBe(PRAYER_STATE.PASSED)
-    expect(memberPrayerState(C, state)).toBe(PRAYER_STATE.ABSENT)
+    expect(memberPrayerState(STEVE, state)).toBe(PRAYER_STATE.LED)    // led beats absent
+    expect(memberPrayerState(KENDYL, state)).toBe(PRAYER_STATE.PASSED)
+    expect(memberPrayerState(MANDY, state)).toBe(PRAYER_STATE.ABSENT)
     expect(memberPrayerState('other', state)).toBe(PRAYER_STATE.PENDING)
   })
 
-  it('does not throw on a missing state', () => {
-    expect(memberPrayerState(A, null)).toBe(PRAYER_STATE.PENDING)
+  it('does not throw on a missing state, and does not treat null as the leader', () => {
+    expect(memberPrayerState(STEVE, null)).toBe(PRAYER_STATE.PENDING)
+    expect(memberPrayerState(null, { prayerLeaderId: null })).toBe(PRAYER_STATE.PENDING)
   })
 })
 
 describe('normalizePrayerState', () => {
   it('fills in every field from a partial row without inventing membership', () => {
-    const s = normalizePrayerState({ session_id: 's1', prayer_order: [A] })
-    expect(s.prayerOrder).toEqual([A])
-    expect(s.prayedMembers).toEqual([])
+    const s = normalizePrayerState({ session_id: 's1', prayer_order: [STEVE] })
+    expect(s.prayerOrder).toEqual([STEVE])
     expect(s.passedMembers).toEqual([])
-    expect(s.allPrayed).toBe(false)
+    expect(s.absentMembers).toEqual([])
+    expect(s.prayerLeaderId).toBeNull()
+    expect(s.prayerComplete).toBe(false)
     expect(s.sessionExists).toBe(true)
   })
 
@@ -241,47 +245,62 @@ describe('normalizePrayerState', () => {
 })
 
 describe('describeOutcome', () => {
-  const nameFor = id => ({ [A]: 'Steve', [B]: 'Mandy' }[id] || 'Someone')
+  const nameFor = id => ({ [STEVE]: 'Steve', [KENDYL]: 'Kendyl' }[id] || 'Someone')
+
+  it('names the next DINNER\'s leader after a recorded prayer', () => {
+    expect(describeOutcome({
+      outcome: OUTCOME.RECORDED,
+      state: { prayerComplete: true, prayerLeaderId: STEVE, nextLeaderId: KENDYL },
+      memberId: STEVE, action: 'pray'
+    }, nameFor)).toBe('Steve led prayer tonight. Kendyl is up next time. 🙏')
+  })
+
+  it('does not tell a solo member they are up next after themselves', () => {
+    expect(describeOutcome({
+      outcome: OUTCOME.RECORDED,
+      state: { prayerComplete: true, prayerLeaderId: STEVE, nextLeaderId: STEVE },
+      memberId: STEVE, action: 'pray'
+    }, nameFor)).toBe('Steve led prayer tonight. 🙏')
+  })
 
   it('never claims a prayer for a refused mutation', () => {
     const msg = describeOutcome({
       outcome: OUTCOME.REFUSED,
-      state: { allPrayed: false, currentPrayerId: B },
-      memberId: A,
-      action: 'pray'
+      state: { prayerComplete: false, currentPrayerId: KENDYL },
+      memberId: STEVE, action: 'pray'
     }, nameFor)
-    expect(msg).not.toMatch(/Steve prayed/)
-    expect(msg).toBe('Someone else already moved the table on — Mandy is up now.')
+    expect(msg).not.toMatch(/Steve led/)
+    expect(msg).toBe('The table has already moved on — Kendyl is leading tonight.')
   })
 
-  it('says the night is finished when a refusal is because it closed', () => {
+  it('names whoever actually led when a refusal is because prayer already happened', () => {
     expect(describeOutcome({
       outcome: OUTCOME.REFUSED,
-      state: { allPrayed: true, currentPrayerId: null },
-      memberId: A, action: 'pray'
-    }, nameFor)).toBe("Tonight's prayers are already complete. 🙏")
+      state: { prayerComplete: true, prayerLeaderId: KENDYL, currentPrayerId: null },
+      memberId: STEVE, action: 'pray'
+    }, nameFor)).toBe('Kendyl already led prayer tonight. 🙏')
+  })
+
+  it('hands the offer onward after a pass, without completing the dinner', () => {
+    expect(describeOutcome({
+      outcome: OUTCOME.RECORDED,
+      state: { prayerComplete: false, currentPrayerId: KENDYL },
+      memberId: STEVE, action: 'pass'
+    }, nameFor)).toBe("Steve passed tonight — Kendyl can lead if they'd like. 🙏")
+  })
+
+  it('says the passer leads again next time when nobody else is eligible', () => {
+    expect(describeOutcome({
+      outcome: OUTCOME.RECORDED,
+      state: { prayerComplete: false, currentPrayerId: null },
+      memberId: STEVE, action: 'pass'
+    }, nameFor)).toBe('Steve passed tonight. Steve leads again next time.')
   })
 
   it('reports a transport failure as a retryable save problem', () => {
     expect(describeOutcome({
-      outcome: OUTCOME.FAILED, state: null, memberId: A, action: 'pray'
+      outcome: OUTCOME.FAILED, state: null, memberId: STEVE, action: 'pray'
     }, nameFor)).toBe("That didn't save. Tap it again when you're ready.")
-  })
-
-  it('names the right verb for a pass', () => {
-    expect(describeOutcome({
-      outcome: OUTCOME.RECORDED,
-      state: { allPrayed: false, currentPrayerId: B },
-      memberId: A, action: 'pass'
-    }, nameFor)).toBe('Steve passed for tonight. Mandy is up next. 🙏')
-  })
-
-  it('handles a recorded turn that leaves nobody present', () => {
-    expect(describeOutcome({
-      outcome: OUTCOME.RECORDED,
-      state: { allPrayed: false, currentPrayerId: null },
-      memberId: A, action: 'pray'
-    }, nameFor)).toBe('Steve prayed. No one else is marked present right now.')
   })
 })
 
@@ -295,6 +314,17 @@ describe('createPrayerCoordinator argument handling', () => {
     const c = createPrayerCoordinator({ rpc, groupId: 'g9' })
     await c.resync()
     expect(rpc).toHaveBeenCalledWith('get_prayer_session_state', { group_id_input: 'g9' })
+  })
+
+  it('calls record_prayer_leader with the expected leader', async () => {
+    const rpc = vi.fn().mockResolvedValue({
+      data: [{ prayer_leader_id: STEVE, recorded: true }], error: null
+    })
+    const c = createPrayerCoordinator({ rpc, groupId: 'g9' })
+    const res = await c.recordPrayer(STEVE)
+    expect(rpc).toHaveBeenCalledWith('record_prayer_leader',
+      { group_id_input: 'g9', expected_leader_id: STEVE })
+    expect(res.outcome).toBe(OUTCOME.RECORDED)
   })
 
   it('surfaces an rpc error from loadSession rather than rendering an empty table', async () => {
