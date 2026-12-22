@@ -15,11 +15,13 @@ import KendylScene, { hasSeenThisSession } from './components/KendylScene'
 import AdminPage from './pages/AdminPage'
 import GuestTablePage from './pages/GuestTablePage'
 import ResetPasswordPage from './pages/ResetPasswordPage'
+import ComePage from './pages/ComePage'
+import { funnel } from './lib/funnel'
 import { setUpdateBusy, registerUpdateNotifyHandler, applyUpdateNow } from './lib/appUpdate'
 import { hideSplashScreen, configureStatusBar, installExternalLinkHandler, isNativeIOSApp } from './lib/nativeBridge'
 
 export default function App() {
-  const { user, profile, loading } = useAuth()
+  const { user, profile, loading, profileStatus, refreshProfile, signOut } = useAuth()
   const { members, group, loading: familyLoading } = useFamily()
   const [activeTab, setActiveTab] = useState('home')
   const [atTable, setAtTable] = useState(false)
@@ -152,6 +154,20 @@ export default function App() {
     return () => { handle && handle.remove() }
   }, [])
 
+  // In-app navigation (src/lib/navigate.js) fires popstate; bump the tick
+  // so the pathname checks below re-run. Also covers browser back/forward.
+  useEffect(() => {
+    const onPop = () => setDeepLinkTick((n) => n + 1)
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  // Public "Come to the Table" -- no account, invite code or onboarding.
+  // Checked before every auth gate, like /table/ and /reset-password.
+  if (deepLinkTick >= 0 && window.location.pathname.startsWith('/come')) {
+    return <ComePage />
+  }
+
   // Password-reset route — a dedicated path the branded reset email
   // links to directly, checked from the raw URL before any auth-state
   // logic runs at all. This is deliberately NOT derived from an async
@@ -186,6 +202,36 @@ export default function App() {
   }
 
   if (!user) return <AuthPage />
+
+  // Signed in but the profile isn't usable yet. Never fall through to the
+  // app with profile === null (that silently skipped onboarding before).
+  if (profileStatus === 'loading' || profileStatus === 'idle') {
+    return (
+      <div role="status" style={{ background: 'var(--bg)', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: '1rem' }}>
+        <div style={{ fontSize: '2rem' }} aria-hidden="true">✝️</div>
+        <p style={{ color: 'var(--silver)', fontSize: '14px' }}>Setting your table…</p>
+      </div>
+    )
+  }
+  if (profileStatus === 'missing' || profileStatus === 'error') {
+    return (
+      <div className="auth-wrap">
+        <h2 style={{ fontFamily: 'Lora, serif', color: 'var(--white)', marginBottom: '0.5rem' }}>
+          {profileStatus === 'error' ? "We couldn't load your account" : "We're finishing setting up your account"}
+        </h2>
+        <p style={{ color: 'var(--silver)', fontSize: '14px', maxWidth: '300px', lineHeight: 1.7 }}>
+          {profileStatus === 'error'
+            ? 'This is usually a weak connection. Your account and history are safe.'
+            : "Your sign-in worked, but we couldn't create your profile just yet. Your account is safe."}
+        </p>
+        <button className="btn btn-gold" style={{ marginTop: '1rem' }} onClick={() => refreshProfile()}>Try again</button>
+        <button className="btn-ghost" onClick={() => signOut()}>Sign out</button>
+        <p className="field-hint" style={{ marginTop: '1rem', maxWidth: 300 }}>
+          Still stuck? Email <a href="mailto:info@onetengroup.ai" style={{ color: 'var(--gold)' }}>info@onetengroup.ai</a>.
+        </p>
+      </div>
+    )
+  }
 
   // KendylScene is checked before onboarding so it's the true opening
   // moment for a brand-new user too -- not just something returning

@@ -12,6 +12,7 @@ import {
   OUTCOME
 } from '../lib/prayerSession'
 import ChurchCTA from '../components/ChurchCTA'
+import { funnel } from '../lib/funnel'
 
 // Church/group CTA eligibility: local-only, no backend. Never shown
 // before a family's 3rd completed dinner, at most once every 14 days,
@@ -281,6 +282,7 @@ export default function TablePage({ onLeaveTable }) {
       }
       if (result.outcome === OUTCOME.RECORDED && result.state?.prayerComplete) {
         track('prayer_completed', { member_count: result.state.prayerOrder.length })
+        funnel('first_dinner', null, { once: true })
       }
       showToast(describeOutcome({ ...result, action }, nameFor))
     } catch (err) {

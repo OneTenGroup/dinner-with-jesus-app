@@ -3,6 +3,7 @@ import { useAuth } from '../context/AuthContext'
 import { useFamily } from '../hooks/useFamily'
 import { supabase } from '../lib/supabase'
 import { track } from '../lib/analytics'
+import { funnel } from '../lib/funnel'
 
 const FAITH_STEPS = [
   {
@@ -152,6 +153,7 @@ export default function OnboardingPage({ onComplete }) {
     setLoading(true)
     await updateProfile({ onboarding_complete: true })
     track('onboarding_complete', { destination: destination || 'home' })
+    funnel('onboarding_complete')
     setLoading(false)
     onComplete(destination)
   }
