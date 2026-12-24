@@ -18,7 +18,11 @@
 // docs/DWJ_IOS_APP_STORE_SUBMISSION.md). On web and the Android TWA,
 // Capacitor.isNativePlatform() is false, so this always falls through
 // to the existing window.location.origin behavior -- zero change there.
-const PRODUCTION_WEB_ORIGIN = 'https://flippingtables.ai'
+// www, not the bare domain: the iOS app's associated domain is www.flippingtables.ai
+// (ios/App/App/App.entitlements), Apple does not follow redirects when fetching the
+// association file, and the bare domain 308-redirects to www. A link to the bare
+// domain therefore opened Safari instead of the app.
+const PRODUCTION_WEB_ORIGIN = 'https://www.flippingtables.ai'
 
 let capacitorAvailable = null
 
@@ -34,6 +38,14 @@ export function isNativeIOSApp() {
 // import @capacitor/core for tree-shaking on plain web builds.
 export function getAuthRedirectOrigin() {
   return isNativeIOSApp() ? PRODUCTION_WEB_ORIGIN : window.location.origin
+}
+
+// Where confirmation and sign-in-link emails send the person. Inside the iOS
+// app this is /app, a path the Universal Link association covers, so tapping
+// the email opens the app and signs them in; on web and Android it is
+// unchanged (the page's own origin).
+export function getEmailRedirectUrl() {
+  return isNativeIOSApp() ? `${PRODUCTION_WEB_ORIGIN}/app` : window.location.origin
 }
 
 async function getCapacitor() {

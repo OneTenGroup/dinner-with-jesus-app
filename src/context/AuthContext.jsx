@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
 import { supabase } from '../lib/supabase'
-import { getAuthRedirectOrigin } from '../lib/nativeBridge'
+import { getAuthRedirectOrigin, getEmailRedirectUrl } from '../lib/nativeBridge'
 import { loadProfile } from '../lib/profileLoader'
 
 const AuthContext = createContext({})
@@ -78,7 +78,7 @@ export function AuthProvider({ children }) {
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
-      options: { data: { name }, emailRedirectTo: getAuthRedirectOrigin() }
+      options: { data: { name }, emailRedirectTo: getEmailRedirectUrl() }
     })
     return { data, error }
   }
@@ -87,7 +87,7 @@ export function AuthProvider({ children }) {
     const { error } = await supabase.auth.resend({
       type: 'signup',
       email,
-      options: { emailRedirectTo: getAuthRedirectOrigin() }
+      options: { emailRedirectTo: getEmailRedirectUrl() }
     })
     return { error }
   }
@@ -98,7 +98,7 @@ export function AuthProvider({ children }) {
   async function sendMagicLink(email) {
     const { error } = await supabase.auth.signInWithOtp({
       email,
-      options: { shouldCreateUser: true, emailRedirectTo: getAuthRedirectOrigin() }
+      options: { shouldCreateUser: true, emailRedirectTo: getEmailRedirectUrl() }
     })
     return { error }
   }

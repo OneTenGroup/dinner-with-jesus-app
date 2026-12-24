@@ -857,7 +857,7 @@ export default function SettingsPage({ isAdmin = false, onOpenAdmin }) {
         <p style={{ textAlign: 'center', marginBottom: '2rem' }}>
           <button
             onClick={() => setShowDeleteAccountConfirm(true)}
-            style={{ background: 'none', border: 'none', fontSize: '12px', color: 'var(--silver)', opacity: 0.6, textDecoration: 'underline', textUnderlineOffset: '3px', cursor: 'pointer' }}
+            style={{ background: 'none', border: 'none', fontSize: '14px', minHeight: 44, padding: '10px 14px', color: 'var(--silver)', opacity: 0.9, textDecoration: 'underline', textUnderlineOffset: '3px', cursor: 'pointer' }}
           >
             Delete my account
           </button>

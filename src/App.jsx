@@ -21,6 +21,7 @@ import JoinPage from './pages/JoinPage'
 import WelcomePage from './pages/WelcomePage'
 import { syncGuestState } from './lib/guestSync'
 import { funnel } from './lib/funnel'
+import { parseAuthHash } from './lib/authLinks'
 import { setUpdateBusy, registerUpdateNotifyHandler, applyUpdateNow } from './lib/appUpdate'
 import { hideSplashScreen, configureStatusBar, installExternalLinkHandler, isNativeIOSApp } from './lib/nativeBridge'
 
@@ -157,7 +158,17 @@ export default function App() {
       CapacitorApp.addListener('appUrlOpen', (data) => {
         try {
           const incoming = new URL(data.url)
-          window.history.pushState({}, '', incoming.pathname + incoming.search + incoming.hash)
+          // Confirm-signup / sign-in-link emails carry the session in the
+          // hash. supabase-js only reads the hash at page load, which has
+          // long since happened in this bundled webview, so establish the
+          // session explicitly, then drop the tokens from the URL.
+          const tokens = parseAuthHash(incoming.hash)
+          if (tokens) {
+            supabase.auth.setSession(tokens).catch(() => {})
+            window.history.pushState({}, '', '/app')
+          } else {
+            window.history.pushState({}, '', incoming.pathname + incoming.search + incoming.hash)
+          }
           setDeepLinkTick((n) => n + 1)
         } catch (err) {}
       }).then((h) => { handle = h })
