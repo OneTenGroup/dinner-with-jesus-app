@@ -16,6 +16,10 @@ import AdminPage from './pages/AdminPage'
 import GuestTablePage from './pages/GuestTablePage'
 import ResetPasswordPage from './pages/ResetPasswordPage'
 import ComePage from './pages/ComePage'
+import ExplorePage from './pages/ExplorePage'
+import JoinPage from './pages/JoinPage'
+import WelcomePage from './pages/WelcomePage'
+import { syncGuestState } from './lib/guestSync'
 import { funnel } from './lib/funnel'
 import { setUpdateBusy, registerUpdateNotifyHandler, applyUpdateNow } from './lib/appUpdate'
 import { hideSplashScreen, configureStatusBar, installExternalLinkHandler, isNativeIOSApp } from './lib/nativeBridge'
@@ -52,6 +56,13 @@ export default function App() {
     })
     return () => { cancelled = true }
   }, [user])
+
+  // Merge this device's guest favorites/progress into the account once
+  // per sign-in (set union by dinner id, so no duplicates). Silent no-op
+  // if the server function isn't available.
+  useEffect(() => {
+    if (user && profileStatus === 'ready') syncGuestState(supabase)
+  }, [user?.id, profileStatus])
 
   // Safety timeout — never hang forever on cold start
   // Forces app to show after 5 seconds no matter what
@@ -162,10 +173,14 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop)
   }, [])
 
-  // Public "Come to the Table" -- no account, invite code or onboarding.
-  // Checked before every auth gate, like /table/ and /reset-password.
-  if (deepLinkTick >= 0 && window.location.pathname.startsWith('/come')) {
-    return <ComePage />
+  // Public, no-account routes: tonight's dinner, the whole library, and
+  // joining a Circle by code. Checked before every auth gate, like
+  // /table/ and /reset-password.
+  if (deepLinkTick >= 0) {
+    const path = window.location.pathname
+    if (path.startsWith('/come')) return <ComePage />
+    if (path.startsWith('/explore')) return <ExplorePage />
+    if (path.startsWith('/join')) return <JoinPage />
   }
 
   // Password-reset route — a dedicated path the branded reset email
@@ -201,7 +216,14 @@ export default function App() {
     )
   }
 
-  if (!user) return <AuthPage />
+  if (!user) {
+    // Signed-out visitors land on the welcome doors (tonight's dinner,
+    // explore, join a Circle). The sign-in form is one quiet tap away,
+    // and is shown directly when a link asks for it (?mode=) or when an
+    // auth redirect brought an error back in the URL hash.
+    const wantsAuth = new URLSearchParams(window.location.search).has('mode') || window.location.hash.includes('error')
+    return wantsAuth ? <AuthPage /> : <WelcomePage />
+  }
 
   // Signed in but the profile isn't usable yet. Never fall through to the
   // app with profile === null (that silently skipped onboarding before).

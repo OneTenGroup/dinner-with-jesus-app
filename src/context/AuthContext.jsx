@@ -92,6 +92,17 @@ export function AuthProvider({ children }) {
     return { error }
   }
 
+  // Passwordless: emails a one-time sign-in link. Works for existing and
+  // new addresses alike (a new address gets an account when the link is
+  // used), and the response never reveals which -- enumeration safe.
+  async function sendMagicLink(email) {
+    const { error } = await supabase.auth.signInWithOtp({
+      email,
+      options: { shouldCreateUser: true, emailRedirectTo: getAuthRedirectOrigin() }
+    })
+    return { error }
+  }
+
   async function signIn(email, password) {
     const { data, error } = await supabase.auth.signInWithPassword({ email, password })
     return { data, error }
@@ -133,7 +144,7 @@ export function AuthProvider({ children }) {
       // consumers are unchanged; the new statuses carry the detail.
       loading: authStatus === 'loading',
       authStatus, profileStatus,
-      signUp, signIn, signOut, updateProfile, deleteAccount, resendConfirmation,
+      signUp, signIn, signOut, updateProfile, deleteAccount, resendConfirmation, sendMagicLink,
       refreshProfile: () => refreshProfile(user)
     }}>
       {children}

@@ -34,7 +34,7 @@ function PasswordField({ id, label, value, onChange, autoComplete, hint, describ
 }
 
 export default function AuthPage() {
-  const { signIn, signUp, resendConfirmation } = useAuth()
+  const { signIn, signUp, resendConfirmation, sendMagicLink } = useAuth()
   const [mode, setMode] = useState(() =>
     new URLSearchParams(window.location.search).get('mode') === 'signup' ? 'signup' : 'signin')
   const [name, setName] = useState('')
@@ -48,6 +48,8 @@ export default function AuthPage() {
   const [showReset, setShowReset] = useState(false)
   const [resetLoading, setResetLoading] = useState(false)
   const [resendNote, setResendNote] = useState('')
+  const [magic, setMagic] = useState(false)
+  const [magicSent, setMagicSent] = useState(false)
   const [cooldown, setCooldown] = useState(0)
   const errorRef = useRef(null)
 
@@ -132,6 +134,23 @@ export default function AuthPage() {
     }
   }
 
+  async function handleMagic(e) {
+    e.preventDefault()
+    if (loading || !email.trim()) return
+    setError(null); setLoading(true)
+    let res
+    try { res = await sendMagicLink(email.trim()) } catch (err) { res = { error: err } }
+    if (res.error) {
+      const d = fail(res.error, 'signin')
+      funnel('magic_link_error', d.code)
+    } else {
+      funnel('magic_link_sent')
+      setCooldown(RESEND_COOLDOWN_SECONDS)
+      setMagicSent(true)
+    }
+    setLoading(false)
+  }
+
   async function handleResetPassword(e) {
     e.preventDefault()
     if (!resetEmail.trim() || resetLoading) return
@@ -198,6 +217,49 @@ export default function AuthPage() {
     )
   }
 
+  if (magic) {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-logo">
+          <div className="cross" style={{ width: 24, height: 24 }}></div>
+          <h1 className="auth-title">Dinner with <span>Jesus</span></h1>
+        </div>
+        {magicSent ? (
+          <>
+            <div style={{ fontSize: '2.5rem', marginBottom: '1rem' }} aria-hidden="true">📬</div>
+            <h2 style={{ fontFamily: 'Lora, serif', color: 'var(--white)', marginBottom: '0.5rem' }}>Check your email</h2>
+            <p style={{ color: 'var(--silver)', fontSize: '14px', maxWidth: '300px', lineHeight: 1.7 }}>
+              We sent a sign-in link to <strong style={{ color: 'var(--cream)' }}>{email}</strong>. Tap it on this device and you're in.
+              It can take a few minutes; check spam too.
+            </p>
+            <button className="btn btn-gold" style={{ marginTop: 12 }} disabled={cooldown > 0}
+              onClick={(e) => { setMagicSent(false); handleMagic(e) }}>
+              {cooldown > 0 ? `Send again in ${cooldown}s` : 'Send the link again'}
+            </button>
+            <button className="btn-ghost" onClick={() => { setMagic(false); setMagicSent(false) }}>Use a password instead</button>
+          </>
+        ) : (
+          <>
+            <p className="auth-sub">No password needed. We'll email you a one-time link.</p>
+            <form className="auth-form" onSubmit={handleMagic}>
+              <div className="field">
+                <label htmlFor="magic-email">Email address</label>
+                <input id="magic-email" type="email" value={email} autoComplete="email" inputMode="email"
+                  autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                  onChange={e => setEmail(e.target.value)} required />
+              </div>
+              {errorBox}
+              <button type="submit" className="btn btn-gold" disabled={loading}>{loading ? 'Sending…' : 'Email me a sign-in link'}</button>
+            </form>
+            <div className="auth-switch" style={{ marginTop: '1rem' }}>
+              <button onClick={() => { setMagic(false); setError(null) }}>Use a password instead</button>
+            </div>
+          </>
+        )}
+      </div>
+    )
+  }
+
   if (showReset) {
     return (
       <div className="auth-wrap">
@@ -253,7 +315,7 @@ export default function AuthPage() {
       </div>
       <p className="auth-sub">Not a ritual. A relationship.</p>
 
-      <a href="/come" onClick={linkTo('/come')} className="come-link">New here? Come to the table first — no account needed →</a>
+      <a href="/come" onClick={linkTo('/come')} className="come-link">Not ready for an account? Begin tonight's dinner — free, no sign-up →</a>
 
       <form className="auth-form" onSubmit={handleSubmit} noValidate={false}>
         {mode === 'signup' && (
@@ -285,8 +347,17 @@ export default function AuthPage() {
         </button>
       </form>
 
+      <div style={{ marginTop: '0.75rem' }}>
+        <button
+          onClick={() => { setMagic(true); setError(null) }}
+          style={{ background: 'none', border: 'none', color: 'var(--gold)', fontSize: '14px', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '2px', minHeight: 44 }}
+        >
+          Email me a sign-in link instead — no password
+        </button>
+      </div>
+
       {mode === 'signin' && (
-        <div style={{ marginTop: '0.75rem' }}>
+        <div style={{ marginTop: '0.25rem' }}>
           <button
             onClick={() => { setShowReset(true); setResetEmail(email); setError(null) }}
             style={{ background: 'none', border: 'none', color: 'var(--silver)', fontSize: '13px', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '2px' }}
