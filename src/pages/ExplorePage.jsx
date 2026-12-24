@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import { loadLibrary, searchDinners, categories } from '../lib/library'
+import { recommend } from '../lib/recommend'
 import { funnel } from '../lib/funnel'
 import { readGuest } from '../lib/guestStore'
 import { Page, DinnerView, T, card, label, body, button, ghost, navigate } from './public/ui'
@@ -25,6 +26,7 @@ export default function ExplorePage() {
 
   const guest = readGuest()
   const cats = useMemo(() => (list ? categories(list) : []), [list])
+  const forYou = useMemo(() => (list ? recommend(list, guest, { limit: 4 }) : []), [list, guest.favorites.length, Object.keys(guest.completed).length])
   const shown = useMemo(() => {
     if (!list) return []
     const found = searchDinners(list, q, cat)
@@ -58,6 +60,20 @@ export default function ExplorePage() {
     <Page back={{ href: '/app', label: 'Home' }}>
       <h1 style={{ ...body, fontSize: 22, textAlign: 'center', margin: '0 0 4px' }}>All devotionals</h1>
       <p style={{ color: T.muted, fontSize: 13, textAlign: 'center', margin: '0 0 16px' }}>{list.length} dinners · Always free · No account needed</p>
+
+      {forYou.length > 0 && !q && !cat && !onlySaved && (
+        <section aria-labelledby="foryou-h" style={{ marginBottom: 18 }}>
+          <div id="foryou-h" style={{ ...label, marginBottom: 8 }}>For you</div>
+          {forYou.map(d => (
+            <a key={d.id} href={`/explore/${d.id}`} onClick={(e) => { if (!(e.metaKey || e.ctrlKey)) { e.preventDefault(); navigate(`/explore/${d.id}`) } }}
+              style={{ ...card, display: 'block', textDecoration: 'none', padding: '0.9rem 1.1rem', marginBottom: 8, borderColor: 'rgba(201,168,76,0.6)' }}>
+              <div style={{ ...label, marginBottom: 2 }}>{d.c}</div>
+              <div style={{ ...body, fontSize: 16, fontWeight: 600 }}>{d.r}</div>
+            </a>
+          ))}
+          <p style={{ color: T.muted, fontSize: 12, margin: '4px 0 0' }}>Based only on what you've read and saved on this device.</p>
+        </section>
+      )}
 
       <label htmlFor="ex-search" style={{ ...label, display: 'block' }}>Search</label>
       <input id="ex-search" type="search" style={input} value={q} onChange={e => setQ(e.target.value)} placeholder="a verse, a word, a feeling…" autoComplete="off" />

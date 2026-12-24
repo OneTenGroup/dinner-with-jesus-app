@@ -143,6 +143,11 @@ describe('admin_account_stats', () => {
     await expect(as(null, 'anon', () => q('select public.admin_account_stats()'))).rejects.toThrow(/permission denied/i)
   })
 
+  it('fails closed when is_admin() returns NULL (authenticated role, no uid)', async () => {
+    await expect(as(null, 'authenticated', () => q('select public.admin_account_stats()'))).rejects.toThrow(/forbidden/)
+    await expect(as(null, 'authenticated', () => q('select * from public.admin_list_accounts(5,0)'))).rejects.toThrow(/forbidden/)
+  })
+
   it('has no 500-row ceiling: counts 1,200 events exactly', async () => {
     await q(`insert into public.analytics (user_id, event) select '${ALICE}', 'prayer_completed' from generate_series(1, 1200)`)
     const r = await as(ADMIN, 'authenticated', () => q('select public.admin_account_stats() as s'))

@@ -52,3 +52,18 @@ order by ordinal_position;
 -- F. RLS policies on profiles
 select policyname, cmd, roles, qual, with_check
 from pg_policies where schemaname = 'public' and tablename = 'profiles';
+
+-- G. Every admin gate in production must fail closed (expect 0 rows without
+-- "is distinct from" in the definition).
+select p.proname
+from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+where n.nspname = 'public'
+  and p.proname in ('admin_account_stats','admin_list_accounts','admin_event_counts','admin_daily_active',
+                    'admin_group_member_counts','admin_funnel_summary','admin_engagement_summary')
+  and pg_get_functiondef(p.oid) !~* 'is_admin\(\)\s+is\s+distinct\s+from\s+true';
+
+-- H. Where did accounts go? Read-only audit trail of deletions (no emails).
+select date_trunc('day', created_at) as day, payload->>'action' as action, count(*)
+from auth.audit_log_entries
+where payload->>'action' in ('user_deleted','user_signedup','user_repeated_signup','user_invited')
+group by 1, 2 order by 1 desc, 2 limit 60;

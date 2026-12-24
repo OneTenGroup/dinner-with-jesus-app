@@ -39,3 +39,16 @@ Until it is applied: the public experience, magic-link sign-in and everything el
 - Unit: library integrity and verbatim match, tonight's-dinner determinism and full-cycle, search/filter, topic slugs, guest store (corruption, blocked storage, union merge).
 - Real Postgres (PGlite): widened whitelist and rejection of free text; sync function (union, idempotent, uuid-only, capped, own-row, anon denied, direct table denied); engagement aggregates; admin-only; idempotent migration; rollback.
 - Total 176 passing (was 148).
+
+---
+## Follow-up (2026-12-24, branch `claude/circle-guests-recommendations`)
+
+**Admin gates fail closed.** My first drafts used `if not public.is_admin() then raise`; if `is_admin()` returned NULL, `not NULL` is NULL and the check would have passed. Production was patched to `if public.is_admin() is distinct from true`. Both migration files in the repo now match what is deployed, with a note, and a test asserts the NULL case is rejected. Verification SQL section G lists any production admin function that still lacks the fail-closed form (expect no rows).
+
+**Account count 38 → 21 (not explained yet).** Two test accounts account for 2 of the 17. Section H of `supabase/verification/20261222000001_read_only_reconciliation.sql` reads `auth.audit_log_entries` for `user_deleted` events by day (counts only, no emails). That shows whether the rest were deletions, by whom (dashboard vs. in-app `delete_own_account`), and when. Nothing in this repository deletes users except `delete_own_account()` (self-service) — no code path from this work or from the deploy removes accounts. Do not treat it as benign until section H is read: 11 confirmed accounts disappearing is either a clean-up someone did on purpose or something to understand.
+
+**Guest Circle participation.** Guests now get the full guided dinner at a Circle's table (verse → context → conversation with "go deeper" → prayer → amen), Circle name shown, nothing else. They cannot see members/owner/journals and cannot write shared state. Deliberately *not* opened: prayer rotation turns and absence marking. Those are SECURITY DEFINER member operations that were just hardened; letting anonymous callers into them would reintroduce the abuse surface (anyone with a code could reorder or complete another family's prayer). A safe path exists (signed, expiring, single-Circle guest seat issued by a member) but is a security-sensitive schema change that should be designed and reviewed on its own rather than rushed.
+
+**Personalized recommendations.** "For you" on Explore and "For you, next" after every dinner. On-device only: based on ids the person has read/saved (favorites weighted 2×, reads 1×), never repeats a read dinner, max 2 per topic, always one discovery from an untried topic, stable within a day. Signed-in users get the same, using their synced ids.
+
+**Mobile.** Pinch-zoom re-enabled (the viewport previously blocked it — an accessibility defect); dynamic-viewport height (`100dvh`) and safe-area insets on every public page; 16px form fields so iOS never auto-zooms; ≥44–52px tap targets; reduced-motion respected. Verified in headless Chrome at phone width.

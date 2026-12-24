@@ -1,172 +1,92 @@
 import { useState, useEffect } from 'react'
 import { useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { loadLibrary } from '../lib/library'
+import { funnel } from '../lib/funnel'
+import { Page, DinnerView, T, body, button, ghost, navigate } from './public/ui'
 
+// A Dinner Circle's table, opened by invitation code -- no account.
+//
+// What a guest can do: read the Circle's devotional for tonight end to
+// end (verse, context, conversation, prayer), save it on their device, and
+// follow along with the people at the table.
+// What a guest cannot do, by design: see members, owners, journals or
+// any other Circle information, or write to shared state (prayer
+// rotation, absences). Those are member-only; get_guest_table_by_invite_code
+// returns just the Circle's name and tonight's devotional, identically for
+// a wrong code and an unknown one (no enumeration hint).
 export default function GuestTablePage() {
   const { inviteCode } = useParams()
-  const [verse, setVerse] = useState(null)
-  const [group, setGroup] = useState(null)
+  const [dinner, setDinner] = useState(null)
+  const [circle, setCircle] = useState('')
+  const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
 
   useEffect(() => {
-    loadGuestTable()
+    let cancelled = false
+    async function load() {
+      setLoading(true); setError('')
+      try {
+        const { data, error: rpcError } = await supabase.rpc('get_guest_table_by_invite_code', { invite_code_input: inviteCode })
+        if (cancelled) return
+        if (rpcError || !data || data.length === 0) {
+          setError('Table not found. Check your invitation code and try again.')
+        } else if (!data[0].verse_ref) {
+          setCircle(data[0].group_name)
+          setError("Tonight's verse hasn't been set yet. Ask the table owner to set it first, or come to tonight's dinner on your own.")
+        } else {
+          const row = data[0]
+          setCircle(row.group_name)
+          // Match the shared library so favorites/progress use the real dinner id.
+          let id = `circle-${row.verse_ref}`
+          try {
+            const lib = await loadLibrary()
+            const m = lib.find(d => d.r === row.verse_ref)
+            if (m) id = m.id
+          } catch { /* synthetic id is fine */ }
+          setDinner({
+            id,
+            r: row.verse_ref, c: row.category || 'Dinner',
+            v: row.verse_text, x: row.context_text,
+            q: [row.question_level_1, row.question_level_2].filter(Boolean),
+            p: row.prayer_level_1
+          })
+          funnel('join_view', null, { once: true })
+        }
+      } catch {
+        if (!cancelled) setError('Could not load the table. Please check your connection and try again.')
+      }
+      if (!cancelled) setLoading(false)
+    }
+    load()
+    return () => { cancelled = true }
   }, [inviteCode])
 
-  async function loadGuestTable() {
-    setLoading(true)
-    try {
-      // get_guest_table_by_invite_code() is a SECURITY DEFINER RPC (see
-      // 20260714000001_security_primitives.sql). This is the app's one
-      // unauthenticated route, so anon has no standing SELECT on
-      // groups/group_verse/dinner_verses -- granting one would let
-      // anyone enumerate every group's invite code and verse-of-the-day,
-      // not just the one this visitor was given. The RPC returns only
-      // the fields this screen renders.
-      const { data, error } = await supabase.rpc('get_guest_table_by_invite_code', {
-        invite_code_input: inviteCode
-      })
-
-      if (error || !data || data.length === 0) {
-        setError('Table not found. Check your invite code and try again.')
-        setLoading(false)
-        return
-      }
-
-      const row = data[0]
-      setGroup({ name: row.group_name })
-
-      if (!row.verse_ref) {
-        setError("Tonight's verse hasn't been set yet. Ask the table owner to set it first.")
-        setLoading(false)
-        return
-      }
-
-      setVerse({
-        verse_ref: row.verse_ref,
-        category: row.category,
-        verse_text: row.verse_text,
-        context_text: row.context_text,
-        question_level_1: row.question_level_1,
-        question_level_2: row.question_level_2,
-        prayer_level_1: row.prayer_level_1
-      })
-    } catch (err) {
-      setError('Could not load the table. Please try again.')
-    }
-    setLoading(false)
-  }
-
-  const goldAccent = { position: 'absolute', top: 0, left: 0, right: 0, height: '2px', background: 'linear-gradient(90deg, #C9A84C, transparent)' }
-  const cardBase = { position: 'relative', overflow: 'hidden', background: '#1a2640', border: '0.5px solid rgba(201,168,76,0.3)', borderRadius: '12px', padding: '1.25rem', marginBottom: '0.875rem' }
-
   return (
-    <div style={{ background: '#0D1829', minHeight: '100vh', padding: '1.5rem 1.25rem 4rem', fontFamily: 'Georgia, serif' }}>
-      <div style={{ maxWidth: '480px', margin: '0 auto' }}>
+    <Page back={{ href: '/join', label: 'Join' }}>
+      {loading && <p style={{ ...body, textAlign: 'center', color: T.muted }} role="status">Setting the table…</p>}
 
-        {/* Header */}
-        <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-          <div style={{ fontSize: '1.5rem', color: '#C9A84C', marginBottom: '0.25rem' }}>✝</div>
-          <div style={{ fontFamily: 'Georgia, serif', fontSize: '1.1rem', fontWeight: 600, color: '#F5E6C8' }}>
-            Dinner with <span style={{ color: '#C9A84C' }}>Jesus</span>
-          </div>
-          {group && (
-            <div style={{ fontSize: '13px', color: 'rgba(201,168,76,0.7)', marginTop: '0.25rem' }}>
-              You're at {group.name}'s table tonight
-            </div>
-          )}
+      {!loading && error && (
+        <div style={{ textAlign: 'center' }}>
+          <div style={{ fontSize: '2rem', marginBottom: 12 }} aria-hidden="true">🍽️</div>
+          <p style={{ ...body, fontSize: 16 }} role="alert">{error}</p>
+          <button style={{ ...button, marginTop: 20 }} onClick={() => navigate('/come')}>Begin Tonight's Dinner instead</button>
+          <button style={ghost} onClick={() => navigate('/join')}>Try another code</button>
         </div>
+      )}
 
-        {loading && (
-          <div style={{ textAlign: 'center', padding: '3rem', color: '#8899aa' }}>
-            <div style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>✝️</div>
-            <p>Setting the table...</p>
-          </div>
-        )}
-
-        {error && (
-          <div style={{ textAlign: 'center', padding: '2rem', color: '#E57373' }}>
-            <div style={{ fontSize: '2rem', marginBottom: '1rem' }}>🍽️</div>
-            <p style={{ fontSize: '14px', lineHeight: 1.7 }}>{error}</p>
-          </div>
-        )}
-
-        {verse && (
-          <>
-            {/* Verse */}
-            <div style={{ ...cardBase, border: '0.5px solid rgba(201,168,76,0.5)' }}>
-              <div style={goldAccent} />
-              <div style={{ fontSize: '11px', color: '#C9A84C', letterSpacing: '0.12em', textTransform: 'uppercase', marginBottom: '0.5rem' }}>
-                {verse.verse_ref} · {verse.category}
-              </div>
-              <div style={{ fontFamily: 'Georgia, serif', fontSize: '1.05rem', fontStyle: 'italic', color: '#F5E6C8', lineHeight: 1.8 }}>
-                "{verse.verse_text}"
-              </div>
+      {dinner && (
+        <DinnerView
+          dinner={dinner}
+          heading={
+            <div style={{ textAlign: 'center', margin: '0 0 4px' }}>
+              <h1 style={{ ...body, fontSize: 20, margin: 0 }}>You're at {circle}'s table</h1>
+              <p style={{ color: T.muted, fontSize: 13, margin: '4px 0 0' }}>Tonight's dinner — read along with everyone at the table.</p>
             </div>
-
-            {/* Context */}
-            {verse.context_text && (
-              <div style={{ ...cardBase, background: '#162033' }}>
-                <div style={goldAccent} />
-                <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#F5E6C8', marginBottom: '0.5rem' }}>A little context</div>
-                <p style={{ fontSize: '13px', color: '#C8B89A', lineHeight: 1.75, fontWeight: 300 }}>
-                  {verse.context_text}
-                </p>
-              </div>
-            )}
-
-            {/* Questions */}
-            <div style={cardBase}>
-              <div style={goldAccent} />
-              <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#F5E6C8', marginBottom: '0.75rem' }}>For the table tonight</div>
-              <p style={{ fontFamily: 'Georgia, serif', fontSize: '1rem', color: '#F5E6C8', lineHeight: 1.65, fontStyle: 'italic' }}>
-                {verse.question_level_1}
-              </p>
-              {verse.question_level_2 && (
-                <div style={{ marginTop: '1rem', borderTop: '0.5px solid rgba(255,255,255,0.1)', paddingTop: '0.875rem' }}>
-                  <p style={{ fontSize: '10px', letterSpacing: '0.12em', textTransform: 'uppercase', color: '#8899aa', marginBottom: '0.5rem' }}>Go deeper</p>
-                  <p style={{ fontFamily: 'Georgia, serif', fontSize: '0.9rem', color: '#8899aa', lineHeight: 1.6, fontStyle: 'italic' }}>{verse.question_level_2}</p>
-                </div>
-              )}
-            </div>
-
-            {/* Prayer */}
-            <div style={cardBase}>
-              <div style={goldAccent} />
-              <div style={{ fontSize: '0.85rem', fontWeight: 600, color: '#F5E6C8', marginBottom: '0.75rem' }}>Tonight's Prayer</div>
-              <div style={{ background: '#0D1829', borderRadius: 10, padding: '1rem', border: '0.5px solid rgba(255,255,255,0.08)' }}>
-                <p style={{ fontFamily: 'Georgia, serif', fontSize: '14px', fontStyle: 'italic', color: '#C8B89A', lineHeight: 1.8, margin: 0 }}>
-                  {verse.prayer_level_1}
-                </p>
-                <p style={{ fontSize: '11px', color: '#8899aa', textAlign: 'right', marginTop: '0.5rem' }}>— Amen 🙏</p>
-              </div>
-            </div>
-
-            {/* CTA to download */}
-            <div style={{ ...cardBase, textAlign: 'center', background: '#162033' }}>
-              <div style={goldAccent} />
-              <div style={{ fontSize: '1.5rem', marginBottom: '0.75rem' }}>🍽️</div>
-              <p style={{ fontFamily: 'Georgia, serif', fontSize: '1rem', color: '#C9A84C', fontStyle: 'italic', lineHeight: 1.7, marginBottom: '1rem' }}>
-                Want your own dinner circle?
-              </p>
-              <p style={{ fontSize: '13px', color: '#8899aa', lineHeight: 1.7, marginBottom: '1.25rem' }}>
-                One verse, one conversation, one prayer — every night with the people you love.
-              </p>
-              <a
-                href="https://flippingtables.ai"
-                style={{ display: 'block', background: '#C9A84C', color: '#0D1829', padding: '13px', borderRadius: 8, textDecoration: 'none', fontFamily: 'Georgia, serif', fontWeight: 600, fontSize: '14px' }}
-              >
-                Download Dinner with Jesus
-              </a>
-            </div>
-
-            {/* Footer */}
-            <p style={{ textAlign: 'center', fontSize: '11px', color: '#8899aa', opacity: 0.5, marginTop: '1rem' }}>
-              Dinner with Jesus · flippingtables.ai · 1:10
-            </p>
-          </>
-        )}
-      </div>
-    </div>
+          }
+          onExplore={() => navigate('/explore')}
+        />
+      )}
+    </Page>
   )
 }

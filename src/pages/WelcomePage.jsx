@@ -7,7 +7,7 @@ import { T, body, button, ghost, navigate, linkTo } from './public/ui'
 export default function WelcomePage() {
   useEffect(() => { funnel('app_entry', null, { once: true }) }, [])
   return (
-    <main style={{ background: T.bg, minHeight: '100%', padding: '2rem 1.5rem 3rem', fontFamily: 'Georgia, serif', textAlign: 'center' }}>
+    <main className="pub-page" style={{ background: T.bg, fontFamily: 'Georgia, serif', textAlign: 'center', paddingTop: '2rem' }}>
       <div style={{ maxWidth: 420, margin: '0 auto' }}>
         <div style={{ fontSize: '2rem', color: T.gold }} aria-hidden="true">✝</div>
         <h1 style={{ fontSize: '1.6rem', fontWeight: 600, color: T.cream, margin: '0.25rem 0 0.5rem' }}>

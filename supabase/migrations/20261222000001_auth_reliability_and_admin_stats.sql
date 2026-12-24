@@ -20,6 +20,11 @@
 --  * The profile-creation trigger on auth.users is NOT recreated here:
 --    it was created by hand in production and its definition has not
 --    been inspected. See supabase/verification for the read-only check.
+--
+-- 2026-12-24 reconciliation: every admin gate below reads `public.is_admin() is
+-- distinct from true` (fail closed). The first draft used `not public.is_admin()`,
+-- which lets a NULL result through. Production was patched to the fail-closed
+-- form at apply time; this file now matches what is deployed.
 
 -- ------------------------------------------------------------
 -- 1. ensure_my_profile
@@ -72,7 +77,7 @@ as $$
 declare
   v jsonb;
 begin
-  if not public.is_admin() then
+  if public.is_admin() is distinct from true then
     raise exception 'forbidden' using errcode = '42501';
   end if;
 
@@ -127,7 +132,7 @@ set search_path = ''
 stable
 as $$
 begin
-  if not public.is_admin() then
+  if public.is_admin() is distinct from true then
     raise exception 'forbidden' using errcode = '42501';
   end if;
 
@@ -163,7 +168,7 @@ returns table (event text, events bigint)
 language plpgsql security definer set search_path = '' stable
 as $$
 begin
-  if not public.is_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
+  if public.is_admin() is distinct from true then raise exception 'forbidden' using errcode = '42501'; end if;
   return query
   select a.event::text, count(*)
   from public.analytics a
@@ -179,7 +184,7 @@ returns table (day date, active_users bigint)
 language plpgsql security definer set search_path = '' stable
 as $$
 begin
-  if not public.is_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
+  if public.is_admin() is distinct from true then raise exception 'forbidden' using errcode = '42501'; end if;
   return query
   select d::date, count(distinct a.user_id)
   from generate_series(
@@ -196,7 +201,7 @@ returns table (group_id uuid, member_count bigint, owner_name text)
 language plpgsql security definer set search_path = '' stable
 as $$
 begin
-  if not public.is_admin() then raise exception 'forbidden' using errcode = '42501'; end if;
+  if public.is_admin() is distinct from true then raise exception 'forbidden' using errcode = '42501'; end if;
   return query
   select g.id,
          (select count(*) from public.profiles p where p.group_id = g.id),
@@ -272,7 +277,7 @@ set search_path = ''
 stable
 as $$
 begin
-  if not public.is_admin() then
+  if public.is_admin() is distinct from true then
     raise exception 'forbidden' using errcode = '42501';
   end if;
   return query
