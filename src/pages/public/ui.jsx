@@ -2,7 +2,9 @@ import { useState, useEffect } from 'react'
 import { funnel } from '../../lib/funnel'
 import { slug } from '../../lib/library'
 import { navigate, linkTo } from '../../lib/navigate'
-import { isFavorite, toggleFavorite, markCompleted, noteVisit } from '../../lib/guestStore'
+import { isFavorite, toggleFavorite, markCompleted, noteVisit, readGuest } from '../../lib/guestStore'
+import { loadLibrary } from '../../lib/library'
+import { recommend } from '../../lib/recommend'
 
 // Shared look for every public (no-account) screen. Same navy / gold /
 // Georgia identity as the guest table page and the app itself.
@@ -23,7 +25,7 @@ export const ghost = { ...button, background: 'transparent', color: T.gold, bord
 
 export function Page({ children, back }) {
   return (
-    <main style={{ background: T.bg, minHeight: '100vh', padding: '1.25rem 1.25rem 4rem', fontFamily: 'Georgia, serif' }}>
+    <main className="pub-page" style={{ background: T.bg, fontFamily: 'Georgia, serif' }}>
       <div style={{ maxWidth: 520, margin: '0 auto' }}>
         <header style={{ textAlign: 'center', marginBottom: '1.25rem', position: 'relative' }}>
           {back && (
@@ -49,6 +51,7 @@ export function DinnerView({ dinner, heading, onExplore }) {
   const [step, setStep] = useState(0)
   const [depth, setDepth] = useState(1) // how many conversation questions are showing
   const [fav, setFav] = useState(() => isFavorite(dinner.id))
+  const [next3, setNext3] = useState([])
 
   useEffect(() => {
     const { returning } = noteVisit()
@@ -63,6 +66,10 @@ export function DinnerView({ dinner, heading, onExplore }) {
     if (step === 2) {
       markCompleted(dinner.id)
       funnel('guest_dinner_completed', slug(dinner.c))
+    }
+    if (step === 2) {
+      // After the prayer: suggest what to read next, computed on this device.
+      loadLibrary().then(lib => setNext3(recommend(lib, readGuest(), { limit: 3, exclude: [dinner.id] }))).catch(() => {})
     }
     setStep(step + 1)
   }
@@ -128,6 +135,18 @@ export function DinnerView({ dinner, heading, onExplore }) {
               There's always a place for you here. Come back tomorrow — a new dinner is waiting — or explore any of the others whenever you like.
             </p>
           </div>
+          {next3.length > 0 && (
+            <div style={{ marginBottom: 14 }}>
+              <div style={{ ...label, textAlign: 'center' }}>For you, next</div>
+              {next3.map(d => (
+                <a key={d.id} href={`/explore/${d.id}`} onClick={linkTo(`/explore/${d.id}`)}
+                  style={{ ...card, display: 'block', textDecoration: 'none', padding: '0.9rem 1.1rem', marginBottom: 8 }}>
+                  <div style={{ ...label, marginBottom: 2 }}>{d.c}</div>
+                  <div style={{ ...body, fontSize: 16, fontWeight: 600 }}>{d.r}</div>
+                </a>
+              ))}
+            </div>
+          )}
           <button style={button} onClick={onExplore}>Explore all devotionals</button>
           <button style={ghost} onClick={() => setFav(toggleFavorite(dinner.id))} aria-pressed={fav}>
             {fav ? '♥ Saved on this device' : '♡ Save this dinner on this device'}

@@ -15,6 +15,9 @@
 --    admin dashboard. is_admin()-gated, aggregates only.
 --
 -- Existing tables, policies, users and the dinner library are untouched.
+--
+-- 2026-12-24 reconciliation: the admin gate reads `public.is_admin() is
+-- distinct from true` (fail closed), matching what was applied in production.
 
 -- ------------------------------------------------------------
 -- 1. widened funnel whitelist
@@ -129,7 +132,7 @@ declare
   v_since timestamptz := now() - make_interval(days => greatest(1, least(coalesce(p_days, 30), 365)));
   v jsonb;
 begin
-  if not public.is_admin() then
+  if public.is_admin() is distinct from true then
     raise exception 'forbidden' using errcode = '42501';
   end if;
 

@@ -502,3 +502,17 @@ textarea {
   color: var(--gold); font-size: 14px; text-decoration: none; line-height: 1.5;
 }
 .auth-wrap :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+/* ── Public (no-account) pages: mobile ── */
+.pub-page {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-top: max(1.25rem, env(safe-area-inset-top));
+  padding-bottom: calc(4rem + env(safe-area-inset-bottom));
+  padding-left: max(1.25rem, env(safe-area-inset-left));
+  padding-right: max(1.25rem, env(safe-area-inset-right));
+  -webkit-text-size-adjust: 100%;
+}
+.pub-page button, .pub-page a, .pub-page select, .pub-page input { touch-action: manipulation; }
+.pub-page input, .pub-page select { font-size: 16px; } /* iOS never auto-zooms a 16px field */
+@media (prefers-reduced-motion: reduce) { .pub-page * { scroll-behavior: auto !important; transition: none !important; } }

@@ -107,3 +107,45 @@ describe('guest store (local only)', () => {
     expect(() => g.toggleFavorite('x')).not.toThrow()
   })
 })
+
+import { recommend, topicAffinity } from '../src/lib/recommend.js'
+
+describe('recommendations (on-device, from ids only)', () => {
+  const grief = lib.filter(d => d.c === 'Grief & Loss')
+  const hope = lib.filter(d => d.c === 'Hope')
+  const state = {
+    favorites: [grief[0].id],
+    completed: { [grief[0].id]: 't', [grief[1].id]: 't', [hope[0].id]: 't' }
+  }
+
+  it('returns nothing without history (no guessing about a stranger)', () => {
+    expect(recommend(lib, { favorites: [], completed: {} })).toEqual([])
+  })
+  it('weights favorites above reads', () => {
+    expect(topicAffinity(lib, state)).toEqual({ 'Grief & Loss': 2 + 1 + 1, Hope: 1 })
+  })
+  it('never recommends something already read, and leans toward familiar topics', () => {
+    const recs = recommend(lib, state, { date: new Date(2027, 0, 5), limit: 5 })
+    expect(recs).toHaveLength(5)
+    for (const d of recs) expect(Object.keys(state.completed)).not.toContain(d.id)
+    expect(recs.some(d => d.c === 'Grief & Loss')).toBe(true)
+  })
+  it('keeps variety: at most 2 per topic among affinity picks, plus one discovery from an untried topic', () => {
+    const recs = recommend(lib, state, { date: new Date(2027, 0, 5), limit: 5 })
+    const tried = new Set(['Grief & Loss', 'Hope'])
+    expect(recs.filter(d => !tried.has(d.c)).length).toBeGreaterThanOrEqual(1)
+    const per = {}; for (const d of recs.slice(0, 4)) per[d.c] = (per[d.c] || 0) + 1
+    expect(Math.max(...Object.values(per))).toBeLessThanOrEqual(2)
+  })
+  it('is stable within a day and changes across days', () => {
+    const a = recommend(lib, state, { date: new Date(2027, 0, 5, 8) }).map(d => d.id)
+    const b = recommend(lib, state, { date: new Date(2027, 0, 5, 22) }).map(d => d.id)
+    const c = recommend(lib, state, { date: new Date(2027, 0, 6, 8) }).map(d => d.id)
+    expect(a).toEqual(b)
+    expect(a).not.toEqual(c)
+  })
+  it('honors an exclude list (e.g. tonight\'s dinner)', () => {
+    const tonight = lib.find(d => d.c === 'Grief & Loss' && !state.completed[d.id])
+    expect(recommend(lib, state, { exclude: [tonight.id] }).map(d => d.id)).not.toContain(tonight.id)
+  })
+})
