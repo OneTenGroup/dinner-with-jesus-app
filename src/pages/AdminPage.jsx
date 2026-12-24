@@ -7,10 +7,14 @@ export default function AdminPage({ onClose }) {
   const [toast, setToast] = useState('')
 
   // Data
-  const [users, setUsers] = useState([])
+  const [users, setUsers] = useState([])          // current page of accounts (admin_list_accounts)
+  const [accountTotal, setAccountTotal] = useState(0)
+  const [accountPage, setAccountPage] = useState(0)
+  const [stats, setStats] = useState(null)           // admin_account_stats() -- server-side counts
+  const [loadErrors, setLoadErrors] = useState([])   // visible, never swallowed
   const [groups, setGroups] = useState([])
   const [verses, setVerses] = useState([])
-  const [analyticsData, setAnalyticsData] = useState([])
+  const [funnelRows, setFunnelRows] = useState([])
   const [dailyActive, setDailyActive] = useState([])
   const [eventCounts, setEventCounts] = useState([])
   const [announcement, setAnnouncement] = useState('')
@@ -37,73 +41,62 @@ export default function AdminPage({ onClose }) {
     return () => { cancelled = true }
   }, [])
 
+  const PAGE_SIZE = 50
+
+  async function loadAccounts(page) {
+    const { data, error } = await supabase.rpc('admin_list_accounts', { p_limit: PAGE_SIZE, p_offset: page * PAGE_SIZE })
+    if (error) {
+      setLoadErrors(prev => [...prev, `Account list: ${error.message}`])
+      return
+    }
+    setAccountPage(page)
+    setUsers((data || []).map(u => ({ ...u, groupName: u.group_name })))
+    setAccountTotal(Number(data?.[0]?.total_count ?? 0))
+  }
+
   async function loadAll() {
     setLoading(true)
-    try {
-      const [
-        usersRes,
-        groupsRes,
-        versesRes,
-        analyticsRes,
-        announcementRes
-      ] = await Promise.all([
-        supabase.from('profiles').select('id, name, email, created_at, faith_level, group_id, onboarding_complete').order('created_at', { ascending: false }),
-        supabase.from('groups').select('id, name, invite_code, owner_id, created_at'),
-        supabase.from('dinner_verses').select('id, verse_ref, category, active').order('verse_ref'),
-        supabase.from('analytics').select('event, user_id, created_at').order('created_at', { ascending: false }).limit(500),
-        supabase.from('announcements').select('*').eq('active', true).order('created_at', { ascending: false }).limit(1)
-      ])
+    const errors = []
+    const note = (label, res) => { if (res.error) errors.push(`${label}: ${res.error.message}`); return res }
 
-      const usersList = usersRes.data || []
-      const groupsList = groupsRes.data || []
+    const [statsRes, groupsRes, countsRes, versesRes, eventsRes, dailyRes, funnelRes, announcementRes] = await Promise.all([
+      supabase.rpc('admin_account_stats'),
+      supabase.from('groups').select('id, name, invite_code, owner_id, created_at').order('created_at', { ascending: false }),
+      supabase.rpc('admin_group_member_counts'),
+      supabase.from('dinner_verses').select('id, verse_ref, category, active').order('verse_ref'),
+      supabase.rpc('admin_event_counts', { p_days: 90 }),
+      supabase.rpc('admin_daily_active', { p_days: 7 }),
+      supabase.rpc('admin_funnel_summary', { p_days: 30 }),
+      supabase.from('announcements').select('*').eq('active', true).order('created_at', { ascending: false }).limit(1)
+    ])
+    note('Account statistics', statsRes)
+    note('Dinner Circles', groupsRes)
+    note('Circle members', countsRes)
+    note('Dinner verses', versesRes)
+    note('Feature usage', eventsRes)
+    note('Daily active users', dailyRes)
+    note('Signup funnel', funnelRes)
+    note('Announcement', announcementRes)
+    setLoadErrors(errors)
 
-      // Enrich groups with member count and owner name
-      const enrichedGroups = groupsList.map(g => ({
-        ...g,
-        memberCount: usersList.filter(u => u.group_id === g.id).length,
-        ownerName: usersList.find(u => u.id === g.owner_id)?.name || 'Unknown'
-      }))
+    const countByGroup = Object.fromEntries((countsRes.data || []).map(c => [c.group_id, c]))
+    setGroups((groupsRes.data || []).map(g => ({
+      ...g,
+      memberCount: Number(countByGroup[g.id]?.member_count ?? 0),
+      ownerName: countByGroup[g.id]?.owner_name || 'Unknown'
+    })))
+    setStats(statsRes.error ? null : statsRes.data)
+    setVerses(versesRes.data || [])
+    setEventCounts((eventsRes.data || []).map(e => ({ event: e.event, count: Number(e.events) })))
+    setDailyActive((dailyRes.data || []).map(d => ({
+      date: d.day,
+      count: Number(d.active_users),
+      label: new Date(d.day + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short' })
+    })))
+    setFunnelRows(funnelRes.data || [])
+    setActiveAnnouncement((announcementRes.data || [])[0] || null)
 
-      // Enrich users with group name
-      const enrichedUsers = usersList.map(u => ({
-        ...u,
-        groupName: groupsList.find(g => g.id === u.group_id)?.name || null
-      }))
-
-      // Analytics summary
-      const analytics = analyticsRes.data || []
-      const eventMap = {}
-      analytics.forEach(a => {
-        eventMap[a.event] = (eventMap[a.event] || 0) + 1
-      })
-      const eventCountsList = Object.entries(eventMap)
-        .map(([event, count]) => ({ event, count }))
-        .sort((a, b) => b.count - a.count)
-
-      // Daily active users (last 7 days)
-      const days = []
-      for (let i = 6; i >= 0; i--) {
-        const d = new Date()
-        d.setDate(d.getDate() - i)
-        const dateStr = d.toISOString().split('T')[0]
-        const count = new Set(
-          analytics
-            .filter(a => a.created_at.startsWith(dateStr))
-            .map(a => a.user_id)
-        ).size
-        days.push({ date: dateStr, count, label: d.toLocaleDateString('en-US', { weekday: 'short' }) })
-      }
-
-      setUsers(enrichedUsers)
-      setGroups(enrichedGroups)
-      setVerses(versesRes.data || [])
-      setAnalyticsData(analytics)
-      setEventCounts(eventCountsList)
-      setDailyActive(days)
-      setActiveAnnouncement((announcementRes.data || [])[0] || null)
-    } catch (err) {
-      showToast('Error loading data.')
-    }
+    await loadAccounts(0)
     setLoading(false)
   }
 
@@ -196,13 +189,9 @@ export default function AdminPage({ onClose }) {
     setPendingAction(null)
   }
 
-  const last7days = users.filter(u => {
-    const d = new Date(u.created_at)
-    return (new Date() - d) / (1000 * 60 * 60 * 24) <= 7
-  })
-
-  const todayActive = dailyActive[dailyActive.length - 1]?.count || 0
-  const conversations = eventCounts.find(e => e.event === 'discussion_marked')?.count || 0
+  const todayActive = stats?.active_today ?? dailyActive[dailyActive.length - 1]?.count ?? 0
+  const conversations = stats?.conversations ?? eventCounts.find(e => e.event === 'discussion_marked')?.count ?? 0
+  const dash = (v) => (v === null || v === undefined ? '—' : v)
   const activeVerses = verses.filter(v => v.active).length
 
   const goldAccent = { position: 'absolute', top: 0, left: 0, right: 0, height: '2px', background: 'linear-gradient(90deg, var(--gold), transparent)' }
@@ -250,11 +239,15 @@ export default function AdminPage({ onClose }) {
               <>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: '1rem' }}>
                   {[
-                    { label: 'Total Users', value: users.length, icon: '👤' },
-                    { label: 'Dinner Circles', value: groups.length, icon: '🍽️' },
-                    { label: 'New This Week', value: last7days.length, icon: '✨' },
-                    { label: 'Active Today', value: todayActive, icon: '🔥' },
-                    { label: 'Conversations', value: conversations, icon: '🙏' },
+                    { label: 'Registered accounts', value: dash(stats?.registered), icon: '👤' },
+                    { label: 'Confirmed accounts', value: dash(stats?.confirmed), icon: '✅' },
+                    { label: 'Pending confirmation', value: dash(stats?.pending), icon: '✉️' },
+                    { label: 'Accounts missing profiles', value: dash(stats?.missing_profiles), icon: '⚠️' },
+                    { label: 'Completed onboarding', value: dash(stats?.onboarded), icon: '🚪' },
+                    { label: 'Active users (7 days)', value: dash(stats?.active_7d), icon: '🔥' },
+                    { label: 'Dinner Circles', value: dash(stats?.circles ?? (loadErrors.length ? undefined : groups.length)), icon: '🍽️' },
+                    { label: 'Completed dinners', value: dash(stats?.completed_dinners), icon: '🙏' },
+                    { label: 'New (7 / 30 / 90 days)', value: stats ? `${stats.new_7d} / ${stats.new_30d} / ${stats.new_90d}` : '—', icon: '✨' },
                     { label: 'Active Verses', value: activeVerses, icon: '📖' },
                   ].map(s => (
                     <div key={s.label} style={{ ...cardBase, textAlign: 'center', padding: '1rem 0.5rem' }}>
@@ -265,6 +258,17 @@ export default function AdminPage({ onClose }) {
                     </div>
                   ))}
                 </div>
+
+                {loadErrors.length > 0 && (
+                  <div role="alert" style={{ ...cardBase, borderColor: 'rgba(229,115,115,0.5)' }}>
+                    <div style={{ color: '#E57373', fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Some data could not be loaded</div>
+                    {loadErrors.map((m, i) => <div key={i} style={{ fontSize: 12, color: 'var(--silver)' }}>{m}</div>)}
+                    <div style={{ fontSize: 11, color: 'var(--silver)', marginTop: 6, opacity: 0.8 }}>
+                      Values shown as — are unavailable, not zero. If these are "function not found" errors,
+                      migration 20261222000001 has not been applied yet.
+                    </div>
+                  </div>
+                )}
 
                 {/* 7 day activity */}
                 <div style={cardBase}>
@@ -291,7 +295,7 @@ export default function AdminPage({ onClose }) {
                         <div style={{ fontSize: '13px', color: 'var(--cream)' }}>{u.name || 'No name'}</div>
                         <div style={{ fontSize: '11px', color: 'var(--silver)' }}>{u.groupName ? `⭕ ${u.groupName}` : '— no circle'}</div>
                       </div>
-                      <div style={{ fontSize: '11px', color: 'var(--silver)' }}>{new Date(u.created_at).toLocaleDateString()}</div>
+                      <div style={{ fontSize: '11px', color: 'var(--silver)' }}>{u.confirmed ? '' : 'unconfirmed · '}{new Date(u.created_at).toLocaleDateString()}</div>
                     </div>
                   ))}
                 </div>
@@ -319,7 +323,7 @@ export default function AdminPage({ onClose }) {
               <div style={cardBase}>
                 <div style={goldAccent} />
                 <div style={{ fontFamily: 'Lora, serif', fontSize: '0.95rem', fontWeight: 600, color: 'var(--white)', marginBottom: '0.75rem' }}>
-                  All Users ({users.length})
+                  All Accounts ({accountTotal})
                 </div>
                 {users.map(u => (
                   <div key={u.id} style={{ padding: '0.75rem 0', borderBottom: '0.5px solid var(--border)' }}>
@@ -331,8 +335,10 @@ export default function AdminPage({ onClose }) {
                           {u.groupName ? `⭕ ${u.groupName}` : '— no circle'}
                         </div>
                         <div style={{ fontSize: '10px', color: 'var(--silver)', marginTop: 2, opacity: 0.6 }}>
-                          Faith level {u.faith_level || 1} · Joined {new Date(u.created_at).toLocaleDateString()}
-                          {!u.onboarding_complete && <span style={{ color: '#E57373', marginLeft: 6 }}>· onboarding incomplete</span>}
+                          Joined {new Date(u.created_at).toLocaleDateString()}
+                          {!u.confirmed && <span style={{ color: '#E57373', marginLeft: 6 }}>· email not confirmed</span>}
+                          {!u.has_profile && <span style={{ color: '#E57373', marginLeft: 6 }}>· no profile</span>}
+                          {u.has_profile && !u.onboarding_complete && <span style={{ color: '#E57373', marginLeft: 6 }}>· onboarding incomplete</span>}
                         </div>
                       </div>
                       {u.group_id && (
@@ -347,6 +353,13 @@ export default function AdminPage({ onClose }) {
                     </div>
                   </div>
                 ))}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12 }}>
+                  <button className="btn" style={{ fontSize: 12 }} disabled={accountPage === 0} onClick={() => loadAccounts(accountPage - 1)}>← Newer</button>
+                  <span style={{ fontSize: 11, color: 'var(--silver)' }}>
+                    {accountTotal === 0 ? '0' : `${accountPage * PAGE_SIZE + 1}–${Math.min((accountPage + 1) * PAGE_SIZE, accountTotal)}`} of {accountTotal}
+                  </span>
+                  <button className="btn" style={{ fontSize: 12 }} disabled={(accountPage + 1) * PAGE_SIZE >= accountTotal} onClick={() => loadAccounts(accountPage + 1)}>Older →</button>
+                </div>
               </div>
             )}
 
@@ -434,13 +447,27 @@ export default function AdminPage({ onClose }) {
                   ))}
                 </div>
 
+                {/* Signup funnel (anonymous counters, last 30 days) */}
+                <div style={cardBase}>
+                  <div style={goldAccent} />
+                  <div style={{ fontFamily: 'Lora, serif', fontSize: '0.95rem', fontWeight: 600, color: 'var(--white)', marginBottom: '0.75rem' }}>Signup Funnel — Last 30 Days</div>
+                  {funnelRows.length === 0 && (
+                    <p style={{ fontSize: '13px', color: 'var(--silver)', fontStyle: 'italic' }}>No funnel events recorded yet.</p>
+                  )}
+                  {funnelRows.map(f => (
+                    <div key={f.event} style={{ display: 'flex', justifyContent: 'space-between', padding: '0.5rem 0', borderBottom: '0.5px solid var(--border)' }}>
+                      <div style={{ fontSize: '13px', color: 'var(--cream)' }}>{f.event.replace(/_/g, ' ')}</div>
+                      <div style={{ fontSize: '13px', color: 'var(--gold)', fontWeight: 600 }}>{f.sessions} sessions · {f.events} events</div>
+                    </div>
+                  ))}
+                </div>
+
                 {/* Per user activity */}
                 <div style={cardBase}>
                   <div style={goldAccent} />
                   <div style={{ fontFamily: 'Lora, serif', fontSize: '0.95rem', fontWeight: 600, color: 'var(--white)', marginBottom: '0.75rem' }}>Activity Per User</div>
                   {users.map(u => {
-                    const userEvents = analyticsData.filter(a => a.user_id === u.id)
-                    const lastSeen = userEvents[0]?.created_at
+                    const lastSeen = u.last_seen
                     return (
                       <div key={u.id} style={{ padding: '0.65rem 0', borderBottom: '0.5px solid var(--border)' }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

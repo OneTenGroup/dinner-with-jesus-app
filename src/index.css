@@ -484,3 +484,21 @@ textarea {
 
 /* ── Scrollbar ── */
 ::-webkit-scrollbar { width: 0; }
+
+/* ── Auth accessibility additions ── */
+.field { display: flex; flex-direction: column; gap: 4px; text-align: left; width: 100%; }
+.field label { font-size: 13px; color: var(--silver); }
+.field-hint { font-size: 12px; color: var(--silver); opacity: 0.85; line-height: 1.5; text-align: left; }
+.pw-wrap { position: relative; display: flex; }
+.pw-wrap input { width: 100%; padding-right: 64px; }
+.pw-toggle {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  background: none; border: none; color: var(--gold); font-size: 13px;
+  cursor: pointer; padding: 8px; min-height: 44px;
+}
+.come-link {
+  display: block; margin: 0 0 1.25rem; padding: 12px 14px; border-radius: 10px;
+  border: 0.5px solid var(--border-gold); background: var(--gold-soft);
+  color: var(--gold); font-size: 14px; text-decoration: none; line-height: 1.5;
+}
+.auth-wrap :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }

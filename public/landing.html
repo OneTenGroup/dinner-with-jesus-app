@@ -215,6 +215,7 @@
         <p>Dinner with Jesus helps your family slow down, open Scripture, talk honestly, and pray together—in about fifteen minutes.</p>
         <div class="hero-actions">
           <a class="button" href="#get-the-app">Get Dinner with Jesus</a>
+          <a class="button secondary" href="/come">Come to the table now — free, no sign-up</a>
           <a class="button secondary" href="#how">See how it works</a>
         </div>
         <div class="availability">Free on iPhone, Android, and the web. No ads.</div>
@@ -345,5 +346,20 @@
     </div>
   </footer>
 
+  <script>
+    /* Anonymous landing-visit counter: event name + random per-tab id only.
+       No cookies, no user data. Fails silently (e.g. before the migration is applied). */
+    (function () {
+      try {
+        var k = 'dwj_funnel_sid', id = sessionStorage.getItem(k);
+        if (!id) { id = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)); sessionStorage.setItem(k, id); }
+        fetch('https://mvswwnonafjencqumxvv.supabase.co/rest/v1/rpc/log_funnel_event', {
+          method: 'POST', keepalive: true,
+          headers: { 'Content-Type': 'application/json', apikey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im12c3d3bm9uYWZqZW5jcXVteHZ2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE5OTQ2MTcsImV4cCI6MjA5NzU3MDYxN30.PgusR7A8uYZMEZ1_vbsfW0ksPen1hvzICIuviPPBdWM', Authorization: 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im12c3d3bm9uYWZqZW5jcXVteHZ2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODE5OTQ2MTcsImV4cCI6MjA5NzU3MDYxN30.PgusR7A8uYZMEZ1_vbsfW0ksPen1hvzICIuviPPBdWM' },
+          body: JSON.stringify({ p_event: 'landing_view', p_session: id, p_platform: /android/i.test(navigator.userAgent) ? 'android' : 'web' })
+        }).catch(function () {});
+      } catch (e) {}
+    })();
+  </script>
 </body>
 </html>
