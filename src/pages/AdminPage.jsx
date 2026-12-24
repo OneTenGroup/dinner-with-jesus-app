@@ -15,6 +15,7 @@ export default function AdminPage({ onClose }) {
   const [groups, setGroups] = useState([])
   const [verses, setVerses] = useState([])
   const [funnelRows, setFunnelRows] = useState([])
+  const [engagement, setEngagement] = useState(null)
   const [dailyActive, setDailyActive] = useState([])
   const [eventCounts, setEventCounts] = useState([])
   const [announcement, setAnnouncement] = useState('')
@@ -59,7 +60,7 @@ export default function AdminPage({ onClose }) {
     const errors = []
     const note = (label, res) => { if (res.error) errors.push(`${label}: ${res.error.message}`); return res }
 
-    const [statsRes, groupsRes, countsRes, versesRes, eventsRes, dailyRes, funnelRes, announcementRes] = await Promise.all([
+    const [statsRes, groupsRes, countsRes, versesRes, eventsRes, dailyRes, funnelRes, announcementRes, engagementRes] = await Promise.all([
       supabase.rpc('admin_account_stats'),
       supabase.from('groups').select('id, name, invite_code, owner_id, created_at').order('created_at', { ascending: false }),
       supabase.rpc('admin_group_member_counts'),
@@ -67,7 +68,8 @@ export default function AdminPage({ onClose }) {
       supabase.rpc('admin_event_counts', { p_days: 90 }),
       supabase.rpc('admin_daily_active', { p_days: 7 }),
       supabase.rpc('admin_funnel_summary', { p_days: 30 }),
-      supabase.from('announcements').select('*').eq('active', true).order('created_at', { ascending: false }).limit(1)
+      supabase.from('announcements').select('*').eq('active', true).order('created_at', { ascending: false }).limit(1),
+      supabase.rpc('admin_engagement_summary', { p_days: 30 })
     ])
     note('Account statistics', statsRes)
     note('Dinner Circles', groupsRes)
@@ -77,6 +79,7 @@ export default function AdminPage({ onClose }) {
     note('Daily active users', dailyRes)
     note('Signup funnel', funnelRes)
     note('Announcement', announcementRes)
+    note('Ministry engagement', engagementRes)
     setLoadErrors(errors)
 
     const countByGroup = Object.fromEntries((countsRes.data || []).map(c => [c.group_id, c]))
@@ -94,6 +97,7 @@ export default function AdminPage({ onClose }) {
       label: new Date(d.day + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short' })
     })))
     setFunnelRows(funnelRes.data || [])
+    setEngagement(engagementRes.error ? null : engagementRes.data)
     setActiveAnnouncement((announcementRes.data || [])[0] || null)
 
     await loadAccounts(0)
@@ -257,6 +261,58 @@ export default function AdminPage({ onClose }) {
                       <div style={{ fontSize: '10px', color: 'var(--silver)', letterSpacing: '0.08em', textTransform: 'uppercase', marginTop: '0.25rem' }}>{s.label}</div>
                     </div>
                   ))}
+                </div>
+
+                {/* Ministry engagement -- estimated, anonymous. Account numbers above are exact. */}
+                <div style={cardBase}>
+                  <div style={goldAccent} />
+                  <div style={{ fontFamily: 'Lora, serif', fontSize: '0.95rem', fontWeight: 600, color: 'var(--white)', marginBottom: '0.25rem' }}>Ministry Engagement — Last 30 Days</div>
+                  <div style={{ fontSize: 11, color: 'var(--silver)', marginBottom: '0.75rem', lineHeight: 1.5 }}>
+                    <strong style={{ color: 'var(--gold)' }}>Estimated.</strong> Guest numbers count anonymous browser sessions (no cookies, no identity): one person on two devices counts twice. Account numbers above are exact. Nothing about prayers, conversations or journals is recorded.
+                  </div>
+                  {!engagement ? (
+                    <div style={{ fontSize: 13, color: 'var(--silver)', fontStyle: 'italic' }}>Unavailable (see errors above) — not zero.</div>
+                  ) : (
+                    <>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        {[
+                          ['Guest sessions (est.)', engagement.guest_sessions],
+                          ['Guest dinners started (est.)', engagement.guest_dinners_started],
+                          ['Guest dinners completed (est.)', engagement.guest_dinners_completed],
+                          ['Returning guest sessions (est.)', engagement.guest_returning_sessions],
+                          ['Guest → account sessions (est.)', engagement.guest_to_account_sessions],
+                          ['Active Dinner Circles (14 days)', engagement.active_circles],
+                          ['Member dinners started', engagement.member_dinners_started],
+                          ['Member dinners completed', engagement.member_dinners_completed],
+                        ].map(([l, v]) => (
+                          <div key={l} style={{ background: 'var(--bg3)', borderRadius: 8, padding: '0.6rem', textAlign: 'center' }}>
+                            <div style={{ fontFamily: 'Lora, serif', fontSize: '1.3rem', color: 'var(--gold)' }}>{v}</div>
+                            <div style={{ fontSize: 10, color: 'var(--silver)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>{l}</div>
+                          </div>
+                        ))}
+                      </div>
+                      {engagement.top_topics?.length > 0 && (
+                        <div style={{ marginTop: 12 }}>
+                          <div style={{ fontSize: 11, color: 'var(--gold)', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 4 }}>Most opened topics</div>
+                          {engagement.top_topics.map(t => (
+                            <div key={t.topic} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, color: 'var(--cream)', padding: '3px 0' }}>
+                              <span>{t.topic.replace(/_/g, ' ')}</span><span style={{ color: 'var(--gold)' }}>{t.count}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {engagement.failures?.length > 0 && (
+                        <div style={{ marginTop: 12 }}>
+                          <div style={{ fontSize: 11, color: '#E57373', letterSpacing: '0.08em', textTransform: 'uppercase', marginBottom: 4 }}>Registration &amp; sign-in failures</div>
+                          {engagement.failures.map(f => (
+                            <div key={f.event + f.detail} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--cream)', padding: '3px 0' }}>
+                              <span>{f.event.replace(/_/g, ' ')} · {f.detail.replace(/_/g, ' ')}</span><span style={{ color: '#E57373' }}>{f.count}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
 
                 {loadErrors.length > 0 && (

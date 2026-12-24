@@ -212,13 +212,13 @@
       <div class="hero-copy">
         <div class="eyebrow">Faith starts at the table</div>
         <h1>One Verse.<span>One Conversation.</span>One Prayer.</h1>
-        <p>Dinner with Jesus helps your family slow down, open Scripture, talk honestly, and pray together—in about fifteen minutes.</p>
+        <p><em>There's always a place for you at His table.</em> Slow down, open Scripture, talk honestly, and pray together—in about fifteen minutes.</p>
         <div class="hero-actions">
-          <a class="button" href="#get-the-app">Get Dinner with Jesus</a>
-          <a class="button secondary" href="/come">Come to the table now — free, no sign-up</a>
-          <a class="button secondary" href="#how">See how it works</a>
+          <a class="button" href="/come">Begin Tonight's Dinner</a>
+          <a class="button secondary" href="/explore">Explore All Devotionals</a>
+          <a class="button secondary" href="/join">Join a Dinner Circle</a>
         </div>
-        <div class="availability">Free on iPhone, Android, and the web. No ads.</div>
+        <div class="availability">Always free. No account needed. No ads. <a href="/app?mode=signin" style="color:inherit;opacity:.8">Sign in</a></div>
       </div>
 
       <div class="hero-art" aria-label="Jesus welcoming a family to the table">
@@ -346,6 +346,16 @@
     </div>
   </footer>
 
+  <script>
+    /* Auth emails (confirm signup, sign-in link) redirect to the site root with
+       the result in the URL hash. Forward them into the app, hash intact. */
+    (function () {
+      var h = location.hash || '';
+      if (/access_token=|refresh_token=|error_code=|error_description=|type=(signup|magiclink|invite|email_change)/.test(h)) {
+        location.replace('/app' + h);
+      }
+    })();
+  </script>
   <script>
     /* Anonymous landing-visit counter: event name + random per-tab id only.
        No cookies, no user data. Fails silently (e.g. before the migration is applied). */
