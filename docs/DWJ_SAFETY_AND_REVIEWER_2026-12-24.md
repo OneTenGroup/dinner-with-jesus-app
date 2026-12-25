@@ -24,3 +24,9 @@ Demo sign-in; admin flag false; anonymous cannot read profiles/notes/groups/anal
 
 ## Not verified
 Physical-device behaviour (TWA, App Links, TalkBack, in-app deletion tap path); the new report/block UI against production (needs the migration); origin of store images/video (no provenance metadata in any file).
+
+## Update 2026-12-25: shipped
+- Migration 20261225000001 (hardened) applied to production; PR #5 merged (1a84315) and deployed.
+- Live checks (self-rolling-back transaction against production RLS): outsiders see/insert nothing; members cannot delete others' notes, cannot read private journals; report + block work; owner deletes member notes; non-admin cannot resolve; admin delete_content works, double-resolve blocked, deleting the author scrubs the report. No rows persisted.
+- Google Play: five approved changes published 2026-12-25 (corrected rating Teen/14/USK12/PEGI3). Updated rating (block/report = Yes) sent for review.
+- Owner's app password rotated (random, unknown); sign in with "Email me a sign-in link" or reset. Demo reviewer unchanged.
