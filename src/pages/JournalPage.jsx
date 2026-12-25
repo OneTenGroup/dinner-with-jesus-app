@@ -3,6 +3,8 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { useFamily } from '../hooks/useFamily'
 import { setUpdateBusy } from '../lib/appUpdate'
+import { reportNote, blockUser } from '../lib/safety'
+import ReportSheet from '../components/ReportSheet'
 
 const TABS = [
   { id: 'personal', label: 'My Journal' },
@@ -11,7 +13,7 @@ const TABS = [
 
 export default function JournalPage() {
   const { user } = useAuth()
-  const { group } = useFamily()
+  const { group, memberProfiles } = useFamily()
   const [activeTab, setActiveTab] = useState('personal')
   const [notes, setNotes] = useState([])
   const [loading, setLoading] = useState(true)
@@ -19,6 +21,8 @@ export default function JournalPage() {
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState(null)
   const [toast, setToast] = useState('')
+  const [reporting, setReporting] = useState(null) // note being reported
+  const [blocking, setBlocking] = useState(null)   // { id, name } pending block confirmation
 
   useEffect(() => {
     loadNotes()
@@ -93,6 +97,26 @@ export default function JournalPage() {
       showToast("Could not delete that note. It's still here — try again.")
     }
     setDeletingId(null)
+  }
+
+  const isFamily = activeTab === 'family'
+  const authorName = n => memberProfiles?.find(m => m.id === n.user_id)?.name || 'A member'
+
+  async function submitReport(reason, details) {
+    const res = await reportNote(reporting.id, reason, details)
+    if (res.error) return res
+    setReporting(null)
+    showToast('Thank you. We will look at it privately.')
+    return {}
+  }
+
+  async function confirmBlock() {
+    const target = blocking
+    setBlocking(null)
+    const res = await blockUser(target.id)
+    if (res.error) { showToast(res.error); return }
+    setNotes(prev => prev.filter(n => n.user_id !== target.id))
+    showToast(`${target.name} is blocked. You can undo this in Settings.`)
   }
 
   function showToast(msg) {
@@ -187,13 +211,14 @@ export default function JournalPage() {
                 <div style={{ fontSize: '11px', color: 'var(--silver)' }}>
                   {new Date(note.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
                 </div>
-                <button
+                {(!isFamily || note.user_id === user.id || group?.isOwner) && <button
                   onClick={() => deleteNote(note.id)}
+                  aria-label="Delete note"
                   disabled={deletingId === note.id}
                   style={{ background: 'none', border: 'none', color: 'var(--silver)', cursor: deletingId === note.id ? 'default' : 'pointer', fontSize: '14px', opacity: deletingId === note.id ? 0.25 : 0.5, padding: 0 }}
                 >
                   {deletingId === note.id ? '…' : '✕'}
-                </button>
+                </button>}
               </div>
             </div>
             {note.category && note.verse_ref && (
@@ -204,6 +229,25 @@ export default function JournalPage() {
             <div style={{ fontSize: '13px', color: 'var(--silver)', lineHeight: 1.6, fontStyle: 'italic' }}>
               "{note.content}"
             </div>
+            {isFamily && note.user_id !== user.id && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: '0.4rem', fontSize: '11px', color: 'var(--silver)' }}>
+                <span style={{ flex: 1 }}>— {authorName(note)}</span>
+                <button onClick={() => setReporting(note)} style={{ background: 'none', border: 'none', color: 'var(--silver)', textDecoration: 'underline', cursor: 'pointer', fontSize: '12px', minHeight: 44, padding: '0 8px' }}>Report</button>
+                <button onClick={() => setBlocking({ id: note.user_id, name: authorName(note) })} style={{ background: 'none', border: 'none', color: 'var(--silver)', textDecoration: 'underline', cursor: 'pointer', fontSize: '12px', minHeight: 44, padding: '0 8px' }}>Block</button>
+              </div>
+            )}
+            {reporting?.id === note.id && (
+              <ReportSheet title="Report this note" onSubmit={submitReport} onCancel={() => setReporting(null)} />
+            )}
+            {blocking?.id === note.user_id && note.user_id !== user.id && (
+              <div style={{ background: 'var(--bg3)', borderRadius: 10, padding: '0.875rem', margin: '0.5rem 0', border: '0.5px solid rgba(229,115,115,0.3)', textAlign: 'center' }}>
+                <p style={{ fontSize: '13px', color: 'var(--white)', marginBottom: '0.75rem' }}>Block {blocking.name}? Their notes at this table will be hidden from you. They are not told.</p>
+                <div className="btn-row">
+                  <button className="btn" onClick={() => setBlocking(null)} style={{ flex: 1 }}>Cancel</button>
+                  <button className="btn" onClick={confirmBlock} style={{ flex: 1, color: '#E57373', borderColor: 'rgba(229,115,115,0.2)' }}>Yes, block</button>
+                </div>
+              </div>
+            )}
           </div>
         ))
       )}

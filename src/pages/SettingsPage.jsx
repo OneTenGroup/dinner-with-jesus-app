@@ -3,6 +3,8 @@ import { useAuth } from '../context/AuthContext'
 import { useFamily } from '../hooks/useFamily'
 import { supabase } from '../lib/supabase'
 import { track } from '../lib/analytics'
+import { reportMember, blockUser, unblockUser, listBlocked } from '../lib/safety'
+import ReportSheet from '../components/ReportSheet'
 
 const FAITH_LABELS = {
   1: 'Gentle, open-ended questions',
@@ -76,6 +78,8 @@ async function lockVerseForGroup(groupId) {
   return { success: true, wasCreated: data[0].was_created }
 }
 
+const memberAction = { background: 'none', border: 'none', color: 'var(--silver)', fontSize: '11px', cursor: 'pointer', minHeight: 44, padding: '0 8px' }
+
 export default function SettingsPage({ isAdmin = false, onOpenAdmin }) {
   const { user, profile, signOut, updateProfile, deleteAccount } = useAuth()
   const { group, members, memberProfiles, createGroup, joinGroup, leaveGroup, transferOwnership, deleteGroup, removeMember, reload: reloadFamily } = useFamily()
@@ -98,6 +102,9 @@ export default function SettingsPage({ isAdmin = false, onOpenAdmin }) {
   const [accountSaving, setAccountSaving] = useState(false)
   const [removeConfirm, setRemoveConfirm] = useState(null) // { id, name } of member pending removal
   const [removing, setRemoving] = useState(false)
+  const [reportTarget, setReportTarget] = useState(null) // { id, name } of member being reported
+  const [blockTarget, setBlockTarget] = useState(null)   // { id, name } pending block confirmation
+  const [blocked, setBlocked] = useState([])             // people this person has blocked
   const [savingTimezone, setSavingTimezone] = useState(false)
   const [tzInput, setTzInput] = useState('')
   const [showTransfer, setShowTransfer] = useState(false)
@@ -114,6 +121,35 @@ export default function SettingsPage({ isAdmin = false, onOpenAdmin }) {
   // real IANA zone names on any modern runtime -- computed once per
   // mount, not per render, since it never changes during a session.
   const [allTimezones] = useState(getAllTimezones)
+
+  useEffect(() => {
+    if (!user?.id) return
+    listBlocked().then(res => { if (res.data) setBlocked(res.data) })
+  }, [user?.id, group?.id])
+
+  async function handleReportMember(reason, details) {
+    const res = await reportMember(reportTarget.id, reason, details)
+    if (res.error) return res
+    setReportTarget(null)
+    showToast('Thank you. We will look at it privately.')
+    return {}
+  }
+
+  async function handleBlockMember() {
+    const target = blockTarget
+    setBlockTarget(null)
+    const res = await blockUser(target.id)
+    if (res.error) { showToast(res.error); return }
+    setBlocked(prev => prev.some(b => b.id === target.id) ? prev : [...prev, target])
+    showToast(`${target.name} is blocked. Their notes are hidden from you.`)
+  }
+
+  async function handleUnblock(b) {
+    const res = await unblockUser(b.id)
+    if (res.error) { showToast(res.error); return }
+    setBlocked(prev => prev.filter(x => x.id !== b.id))
+    showToast(`${b.name} is unblocked.`)
+  }
 
   useEffect(() => {
     setTzInput(group?.timezone || '')
@@ -448,7 +484,7 @@ export default function SettingsPage({ isAdmin = false, onOpenAdmin }) {
           {/* Members */}
           <div style={{ marginBottom: '1rem', marginTop: '0.5rem' }}>
             <p style={{ fontSize: '12px', color: 'var(--silver)', marginBottom: '0.5rem', fontWeight: 300 }}>
-              At the table{group.isOwner ? ' — tap a name to remove' : ''}:
+              At the table:
             </p>
             {memberProfiles.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -458,7 +494,6 @@ export default function SettingsPage({ isAdmin = false, onOpenAdmin }) {
                   return (
                     <div
                       key={m.id}
-                      onClick={() => canRemove && setRemoveConfirm({ id: m.id, name: m.name })}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -468,13 +503,16 @@ export default function SettingsPage({ isAdmin = false, onOpenAdmin }) {
                         background: 'var(--bg3)',
                         border: '0.5px solid var(--border)',
                         borderRadius: 8,
-                        padding: '8px 12px',
-                        cursor: canRemove ? 'pointer' : 'default'
+                        padding: '2px 4px 2px 12px'
                       }}
                     >
                       <span>{m.name}{isSelf ? ' (you)' : ''}</span>
-                      {canRemove && (
-                        <span style={{ color: '#E57373', fontSize: '11px' }}>Remove</span>
+                      {!isSelf && (
+                        <span style={{ display: 'flex' }}>
+                          <button onClick={() => setReportTarget({ id: m.id, name: m.name })} aria-label={`Report ${m.name}`} style={memberAction}>Report</button>
+                          <button onClick={() => setBlockTarget({ id: m.id, name: m.name })} aria-label={`Block ${m.name}`} style={memberAction}>Block</button>
+                          {canRemove && <button onClick={() => setRemoveConfirm({ id: m.id, name: m.name })} aria-label={`Remove ${m.name} from the table`} style={{ ...memberAction, color: '#E57373' }}>Remove</button>}
+                        </span>
                       )}
                     </div>
                   )
@@ -484,6 +522,32 @@ export default function SettingsPage({ isAdmin = false, onOpenAdmin }) {
               <p style={{ fontSize: '12px', color: 'var(--silver)', fontStyle: 'italic' }}>Just you so far. Share your code to invite others.</p>
             )}
           </div>
+
+          {reportTarget && (
+            <ReportSheet title={`Report ${reportTarget.name}`} onSubmit={handleReportMember} onCancel={() => setReportTarget(null)} />
+          )}
+          {blockTarget && (
+            <div style={{ background: 'var(--bg3)', borderRadius: 10, padding: '0.875rem', marginBottom: '0.875rem', border: '0.5px solid rgba(229,115,115,0.3)', textAlign: 'center' }}>
+              <p style={{ fontSize: '13px', color: 'var(--white)', marginBottom: '0.75rem' }}>
+                Block {blockTarget.name}? Their notes at this table will be hidden from you. They are not told.
+              </p>
+              <div className="btn-row">
+                <button className="btn" onClick={() => setBlockTarget(null)} style={{ flex: 1 }}>Cancel</button>
+                <button className="btn" onClick={handleBlockMember} style={{ flex: 1, color: '#E57373', borderColor: 'rgba(229,115,115,0.2)' }}>Yes, block</button>
+              </div>
+            </div>
+          )}
+          {blocked.length > 0 && (
+            <div style={{ marginBottom: '0.875rem' }}>
+              <p style={{ fontSize: '12px', color: 'var(--silver)', marginBottom: '0.4rem', fontWeight: 300 }}>People you blocked:</p>
+              {blocked.map(b => (
+                <div key={b.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '12px', color: 'var(--cream)' }}>
+                  <span>{b.name}</span>
+                  <button onClick={() => handleUnblock(b)} style={memberAction}>Unblock</button>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Remove confirmation */}
           {removeConfirm && (
