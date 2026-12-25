@@ -47,7 +47,7 @@ export default defineConfig({
         // The public marketing homepage is served by Vercel as
         // landing.html. Keep the app shell fallback from intercepting /
         // for browsers that have already installed the app service worker.
-        navigateFallbackDenylist: [/^\/$/, /^\/how-to\/?$/, /^\/howto\/?$/],
+        navigateFallbackDenylist: [/^\/$/, /^\/how-to\/?$/, /^\/howto\/?$/, /^\/privacy-policy(\.html)?\/?$/, /^\/terms-of-service(\.html)?\/?$/, /^\/delete-account(\.html)?\/?$/, /^\/\.well-known\//],
         cleanupOutdatedCaches: true,
         skipWaiting: true,
         clientsClaim: true

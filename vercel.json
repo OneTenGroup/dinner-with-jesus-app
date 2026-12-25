@@ -8,8 +8,11 @@
     { "src": "/app", "dest": "/index.html" },
     { "src": "/app/(.*)", "dest": "/index.html" },
     { "src": "/table/(.*)", "dest": "/index.html" },
-    { "src": "/privacy-policy", "dest": "/privacy-policy.html" },
-    { "src": "/terms-of-service", "dest": "/terms-of-service.html" },
+    { "src": "/privacy-policy.html", "status": 308, "headers": { "Location": "/privacy-policy" } },
+    { "src": "/terms-of-service.html", "status": 308, "headers": { "Location": "/terms-of-service" } },
+    { "src": "/delete-account.html", "status": 308, "headers": { "Location": "/delete-account" } },
+    { "src": "/privacy-policy/?", "dest": "/privacy-policy.html", "headers": { "Cache-Control": "public, max-age=0, must-revalidate" } },
+    { "src": "/terms-of-service/?", "dest": "/terms-of-service.html", "headers": { "Cache-Control": "public, max-age=0, must-revalidate" } },
     { "src": "/how-to", "dest": "/how-to.html" },
     { "src": "/how-to/", "dest": "/how-to.html" },
     { "src": "/howto", "dest": "/how-to.html" },
@@ -29,7 +32,7 @@
     { "src": "/.well-known/assetlinks.json", "dest": "/.well-known/assetlinks.json", "headers": { "Content-Type": "application/json" } },
     { "src": "/.well-known/apple-app-site-association", "dest": "/.well-known/apple-app-site-association", "headers": { "Content-Type": "application/json" } },
     { "src": "^/$", "dest": "/landing.html" },
-    { "src": "/delete-account", "dest": "/delete-account.html" },
+    { "src": "/delete-account/?", "dest": "/delete-account.html", "headers": { "Cache-Control": "public, max-age=0, must-revalidate" } },
     { "src": "/(.*)", "dest": "/index.html" }
   ]
 }
