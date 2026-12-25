@@ -44,6 +44,10 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,webp}'],
+        // Static pages served by Vercel directly. Precaching them stored the SPA
+        // shell under these URLs (Vercel answered /x.html with index.html before the
+        // .html routes existed) and then served it forever; never precache them.
+        globIgnores: ['landing.html', 'how-to.html', 'privacy-policy.html', 'terms-of-service.html', 'delete-account.html'],
         // The public marketing homepage is served by Vercel as
         // landing.html. Keep the app shell fallback from intercepting /
         // for browsers that have already installed the app service worker.
