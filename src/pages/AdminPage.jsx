@@ -21,6 +21,8 @@ export default function AdminPage({ onClose }) {
   const [announcement, setAnnouncement] = useState('')
   const [activeAnnouncement, setActiveAnnouncement] = useState(null)
   const [saving, setSaving] = useState(false)
+  const [reports, setReports] = useState([])         // open safety reports (content_reports)
+  const [reportNames, setReportNames] = useState({}) // id -> name for reporter / reported
   const [pendingAction, setPendingAction] = useState(null) // guards against double taps on group/verse/announcement actions
 
   // Defense in depth: re-verify admin status against the database on mount
@@ -55,7 +57,30 @@ export default function AdminPage({ onClose }) {
     setAccountTotal(Number(data?.[0]?.total_count ?? 0))
   }
 
+  async function loadReports() {
+    const { data, error } = await supabase.from('content_reports').select('*').eq('status', 'open').order('created_at', { ascending: true })
+    if (error) { setLoadErrors(prev => [...prev, `Safety reports: ${error.message}`]); return }
+    setReports(data || [])
+    const ids = [...new Set((data || []).flatMap(r => [r.reporter_id, r.reported_user_id]).filter(Boolean))]
+    if (ids.length) {
+      const { data: ps } = await supabase.from('profiles').select('id, name').in('id', ids)
+      setReportNames(Object.fromEntries((ps || []).map(p => [p.id, p.name])))
+    }
+  }
+
+  async function resolveReport(r, action) {
+    const verb = { dismiss: 'Dismiss this report', delete_content: 'Delete the reported note', remove_member: 'Remove this person from the Circle' }[action]
+    if (!window.confirm(`${verb}?`)) return
+    setPendingAction(`report-${r.id}`)
+    const { error } = await supabase.rpc('admin_resolve_report', { report_id_input: r.id, action_input: action })
+    setPendingAction(null)
+    if (error) { showToast(error.message); return }
+    showToast('Done.')
+    loadReports()
+  }
+
   async function loadAll() {
+    loadReports()
     setLoading(true)
     const errors = []
     const note = (label, res) => { if (res.error) errors.push(`${label}: ${res.error.message}`); return res }
@@ -201,7 +226,7 @@ export default function AdminPage({ onClose }) {
   const goldAccent = { position: 'absolute', top: 0, left: 0, right: 0, height: '2px', background: 'linear-gradient(90deg, var(--gold), transparent)' }
   const cardBase = { position: 'relative', overflow: 'hidden', background: 'var(--bg2)', border: '0.5px solid var(--border-gold)', borderRadius: '12px', padding: '1.25rem', marginBottom: '1rem' }
 
-  const tabs = ['overview', 'users', 'groups', 'verses', 'analytics', 'announce']
+  const tabs = ['overview', 'users', 'groups', 'reports', 'verses', 'analytics', 'announce']
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'var(--bg)', zIndex: 500, overflowY: 'auto' }}>
@@ -228,7 +253,7 @@ export default function AdminPage({ onClose }) {
           {tabs.map(tab => (
             <button key={tab} onClick={() => setActiveTab(tab)}
               style={{ padding: '7px 12px', borderRadius: 8, border: `0.5px solid ${activeTab === tab ? 'var(--gold)' : 'var(--border)'}`, background: activeTab === tab ? 'var(--gold-soft)' : 'var(--bg3)', color: activeTab === tab ? 'var(--gold)' : 'var(--silver)', fontSize: '11px', letterSpacing: '0.08em', textTransform: 'uppercase', cursor: 'pointer', fontWeight: activeTab === tab ? 600 : 400 }}>
-              {tab}
+              {tab}{tab === 'reports' && reports.length > 0 ? ` (${reports.length})` : ''}
             </button>
           ))}
         </div>
@@ -449,6 +474,38 @@ export default function AdminPage({ onClose }) {
                       >
                         {pendingAction === `delete-${g.id}` ? 'Deleting...' : 'Delete'}
                       </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* REPORTS -- safety review queue. Shows only what was reported (a snapshot of the
+                shared note); private journals are never read here. */}
+            {activeTab === 'reports' && (
+              <div style={cardBase}>
+                <div style={goldAccent} />
+                <div style={{ fontFamily: 'Lora, serif', fontSize: '0.95rem', fontWeight: 600, color: 'var(--white)', marginBottom: '0.75rem' }}>
+                  Open reports ({reports.length})
+                </div>
+                {reports.length === 0 && <p style={{ fontSize: '13px', color: 'var(--silver)', fontStyle: 'italic' }}>Nothing to review.</p>}
+                {reports.map(r => (
+                  <div key={r.id} style={{ padding: '0.75rem 0', borderBottom: '0.5px solid var(--border)' }}>
+                    <div style={{ fontSize: '11px', color: 'var(--gold)', letterSpacing: '0.1em', textTransform: 'uppercase' }}>
+                      {r.kind} · {r.reason} · {new Date(r.created_at).toLocaleDateString()}
+                    </div>
+                    <div style={{ fontSize: '12px', color: 'var(--silver)', margin: '2px 0' }}>
+                      Reported: {reportNames[r.reported_user_id] || 'unknown'} · by {reportNames[r.reporter_id] || 'unknown'}
+                    </div>
+                    {r.content_snapshot && <div style={{ fontSize: '13px', color: 'var(--cream)', fontStyle: 'italic', margin: '4px 0' }}>"{r.content_snapshot}"</div>}
+                    {r.details && <div style={{ fontSize: '12px', color: 'var(--silver)', margin: '4px 0' }}>Reporter says: {r.details}</div>}
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                      {['dismiss', ...(r.note_id ? ['delete_content'] : []), 'remove_member'].map(a => (
+                        <button key={a} disabled={pendingAction === `report-${r.id}`} onClick={() => resolveReport(r, a)}
+                          style={{ background: 'none', border: '0.5px solid var(--border)', borderRadius: 6, color: a === 'dismiss' ? 'var(--silver)' : '#E57373', fontSize: '11px', padding: '8px 10px', cursor: 'pointer' }}>
+                          {a === 'dismiss' ? 'Dismiss' : a === 'delete_content' ? 'Delete note' : 'Remove from Circle'}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 ))}
