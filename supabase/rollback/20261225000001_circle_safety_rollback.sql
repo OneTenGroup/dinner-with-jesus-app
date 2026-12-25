@@ -2,6 +2,12 @@
 -- Restores the notes policies exactly as they were in production on
 -- 2026-12-24 (including the gaps the migration closed) and drops the new
 -- objects. Dropping the tables DELETES any reports and blocks recorded since.
+begin;
+-- Restrictive guards first (they would otherwise block the restored legacy policies' intent).
+drop policy if exists dwj_notes_insert_guard on public.notes;
+drop policy if exists dwj_notes_update_guard on public.notes;
+drop policy if exists dwj_notes_select_guard on public.notes;
+drop policy if exists dwj_notes_delete_guard on public.notes;
 drop policy if exists notes_select_family_member on public.notes;
 create policy notes_select_family_member on public.notes
   for select using (
@@ -40,3 +46,4 @@ drop function if exists public.report_member(uuid, text, text);
 drop function if exists public.report_note(uuid, text, text);
 drop table if exists public.content_reports;
 drop table if exists public.user_blocks;
+commit;

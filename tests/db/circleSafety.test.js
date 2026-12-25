@@ -185,12 +185,28 @@ describe('admin moderation', () => {
 })
 
 describe('account deletion and rollback', () => {
-  it('deleting a reported author scrubs their text from reports', async () => {
-    await db.exec(`insert into public.content_reports (reporter_id, reported_user_id, group_id, kind, content_snapshot, details, reason) values ('${OTHER}','${OWNER}','${G1}','note','owner text','details','spam')`)
+  it('deleting a reported author scrubs their identity and text from reports', async () => {
+    await db.exec(`insert into public.content_reports (id, reporter_id, reported_user_id, group_id, kind, note_id, content_snapshot, details, reason) values ('cccccccc-0000-4000-8000-000000000001','${OTHER}','${OWNER}','${G1}','note',gen_random_uuid(),'owner text','details','spam')`)
     await db.exec(`delete from public.profiles where id = '${OWNER}'`)
-    const r = (await db.query(`select content_snapshot, details from public.content_reports where reported_user_id = '${OWNER}'`)).rows
-    expect(r.length).toBeGreaterThan(0)
-    for (const x of r) expect(x).toEqual({ content_snapshot: null, details: null })
+    const r = (await db.query(`select reported_user_id, note_id, content_snapshot, details from public.content_reports where id = 'cccccccc-0000-4000-8000-000000000001'`)).rows
+    expect(r).toEqual([{ reported_user_id: null, note_id: null, content_snapshot: null, details: null }])
+  })
+  it('deleting a reporter detaches them and clears their free text', async () => {
+    await db.exec(`insert into public.content_reports (id, reporter_id, reported_user_id, group_id, kind, details, reason) values ('cccccccc-0000-4000-8000-000000000002','${MEMBER}','${OTHER}','${G1}','member','my words','spam')`)
+    await db.exec(`delete from public.profiles where id = '${MEMBER}'`)
+    const r = (await db.query(`select reporter_id, details from public.content_reports where id = 'cccccccc-0000-4000-8000-000000000002'`)).rows
+    expect(r).toEqual([{ reporter_id: null, details: null }])
+  })
+  it('restrictive guards cap an overlooked broad legacy policy; rollback removes them', async () => {
+    await db.exec(`create policy zz_legacy_broad on public.notes for all using (true) with check (true)`)
+    try {
+      await fails(OUTSIDER, `insert into public.notes (user_id, content, family_id) values ('${ADMIN}', 'forged', null)`)
+      expect(await as(OUTSIDER, `select count(*)::int n from public.notes where user_id <> '${OUTSIDER}' and (family_id is null or family_id <> '${G2}')`).then(r => r.rows[0].n)).toBe(0)
+    } finally { await db.exec(`drop policy zz_legacy_broad on public.notes`) }
+    await db.exec(ROLL)
+    expect(await count(`select count(*)::int n from pg_policies where tablename='notes' and policyname like 'dwj_notes_%_guard'`)).toBe(0)
+    await db.exec(MIG)
+    expect(await count(`select count(*)::int n from pg_policies where tablename='notes' and policyname like 'dwj_notes_%_guard'`)).toBe(4)
   })
   it('migration is idempotent and rollback restores the previous policies', async () => {
     await db.exec(MIG)

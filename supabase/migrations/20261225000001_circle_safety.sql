@@ -28,8 +28,28 @@
 -- snapshot of the reported SHARED note only; admin review never reads
 -- private notes.
 --
+-- HARDENING (reviewed and tested): RESTRICTIVE guard policies on notes (bottom of
+-- file) cap what any legacy permissive policy can allow; the rollback drops them first.
 -- SAFE TO RE-RUN. Rollback: supabase/rollback/20261225000001_circle_safety_rollback.sql
 -- (restores the previous notes policies verbatim).
+
+begin;
+set local lock_timeout = '5s';
+set local statement_timeout = '120s';
+
+-- Fail before changes if expected production table security is missing.
+do $preflight$
+begin
+  if not exists (
+    select 1 from pg_catalog.pg_class c
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'public' and c.relname = 'notes'
+      and c.relkind in ('r', 'p') and c.relrowsecurity
+  ) then
+    raise exception 'Preflight: public.notes missing or RLS disabled';
+  end if;
+end;
+$preflight$;
 
 -- ---------------------------------------------------------------- blocks
 create table if not exists public.user_blocks (
@@ -88,10 +108,17 @@ grant select on public.content_reports to authenticated;
 create or replace function public.scrub_reports_for_deleted_profile()
 returns trigger language plpgsql security definer set search_path = '' as $$
 begin
+  -- Retain moderation metadata, not deleted accounts' identifiers or free text.
   update public.content_reports
-     set content_snapshot = null, details = null
+     set reported_user_id = null, note_id = null,
+         content_snapshot = null, details = null, resolution_note = null
    where reported_user_id = old.id;
-  update public.content_reports set reporter_id = null where reporter_id = old.id;
+  update public.content_reports
+     set reporter_id = null, details = null, resolution_note = null
+   where reporter_id = old.id;
+  update public.content_reports
+     set resolved_by = null, resolution_note = null
+   where resolved_by = old.id;
   return old;
 end;
 $$;
@@ -188,16 +215,27 @@ returns boolean language plpgsql security definer set search_path = '' as $$
 declare
   r public.content_reports%rowtype;
 begin
-  if not public.is_admin() then raise exception 'Not authorized'; end if;
-  if action_input not in ('dismiss', 'delete_content', 'remove_member') then
+  if auth.uid() is null or public.is_admin() is not true then
+    raise exception 'Not authorized';
+  end if;
+  if action_input is null or action_input not in ('dismiss', 'delete_content', 'remove_member') then
     raise exception 'Unknown action';
   end if;
   select * into r from public.content_reports where id = report_id_input for update;
   if r.id is null then raise exception 'Report not found'; end if;
+  if r.status <> 'open' then raise exception 'Report already resolved'; end if;
 
-  if action_input = 'delete_content' and r.note_id is not null then
-    delete from public.notes where id = r.note_id and family_id is not null;
-  elsif action_input = 'remove_member' and r.reported_user_id is not null then
+  if action_input = 'delete_content' then
+    if r.kind <> 'note' or r.note_id is null then
+      raise exception 'Report has no shared note';
+    end if;
+    delete from public.notes
+     where id = r.note_id and family_id = r.group_id
+       and user_id = r.reported_user_id;
+  elsif action_input = 'remove_member' then
+    if r.reported_user_id is null or r.group_id is null then
+      raise exception 'Report has no Circle member';
+    end if;
     if exists (select 1 from public.groups g where g.id = r.group_id and g.owner_id = r.reported_user_id) then
       raise exception 'That person owns the Circle; contact them directly';
     end if;
@@ -263,3 +301,74 @@ create policy "Users can update own notes" on public.notes
     and (family_id is null
          or family_id = (select p.group_id from public.profiles p where p.id = auth.uid()))
   );
+
+-- Defense in depth: restrictive policies are AND-ed with the result of
+-- permissive policies. Preserve legacy permissive access only within these
+-- explicit boundaries, including if a broader legacy policy was overlooked.
+-- Applies to PUBLIC (including anon/authenticated); service roles that bypass
+-- RLS are unaffected. Review any intentional custom-authenticated access.
+drop policy if exists dwj_notes_insert_guard on public.notes;
+create policy dwj_notes_insert_guard on public.notes
+  as restrictive for insert to public
+  with check (
+    auth.uid() is not null and user_id = auth.uid()
+    and (family_id is null
+         or family_id = (select p.group_id from public.profiles p where p.id = auth.uid()))
+  );
+
+drop policy if exists dwj_notes_update_guard on public.notes;
+create policy dwj_notes_update_guard on public.notes
+  as restrictive for update to public
+  using (
+    auth.uid() is not null and user_id = auth.uid()
+    and (family_id is null
+         or family_id = (select p.group_id from public.profiles p where p.id = auth.uid()))
+  )
+  with check (
+    auth.uid() is not null and user_id = auth.uid()
+    and (family_id is null
+         or family_id = (select p.group_id from public.profiles p where p.id = auth.uid()))
+  );
+
+drop policy if exists dwj_notes_select_guard on public.notes;
+create policy dwj_notes_select_guard on public.notes
+  as restrictive for select to public
+  using (
+    auth.uid() is not null
+    and (user_id = auth.uid()
+      or (family_id is not null
+          and family_id = (select p.group_id from public.profiles p where p.id = auth.uid())
+          and not exists (select 1 from public.user_blocks b
+                          where b.blocker_id = auth.uid() and b.blocked_id = notes.user_id)))
+  );
+
+drop policy if exists dwj_notes_delete_guard on public.notes;
+create policy dwj_notes_delete_guard on public.notes
+  as restrictive for delete to public
+  using (
+    auth.uid() is not null
+    and (
+      user_id = auth.uid()  -- authors may always delete their own note
+      or (family_id is not null
+          and family_id = (select p.group_id from public.profiles p where p.id = auth.uid())
+          and (user_id = auth.uid()
+               or exists (select 1 from public.groups g
+                          where g.id = notes.family_id and g.owner_id = auth.uid())))
+    )
+  );
+
+-- Confirm all three tables have RLS before committing.
+do $postflight$
+begin
+  if (select count(*) from pg_catalog.pg_class c
+      join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      where n.nspname = 'public'
+        and c.relname in ('notes', 'user_blocks', 'content_reports')
+        and c.relkind in ('r', 'p')
+        and c.relrowsecurity) <> 3 then
+    raise exception 'Postflight: expected RLS on all three tables';
+  end if;
+end;
+$postflight$;
+
+commit;
