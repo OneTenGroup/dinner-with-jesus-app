@@ -14,7 +14,17 @@ workflows:
         TEAM_ID: "S7MNGR6MUX"
         BUNDLE_ID: ai.flippingtables.app
       node: latest
-      xcode: latest
+      # Pinned, NOT "latest". Build 4 (1.1) was built with "latest", which had
+      # moved to Xcode 27 / the iOS 27 SDK. Apps linked against the iOS 27 SDK
+      # must use the UIScene lifecycle or they fail to launch; this app (Capacitor
+      # 8.4.2: UIApplicationMain + AppDelegate window, no scene manifest) does
+      # not -- the most likely cause of build 4's launch crash for App Review
+      # (inferred from the toolchain; Apple's crash log was not available to
+      # confirm). Xcode 26.x builds keep
+      # the lifecycle the approved 1.0 build used. Move to Xcode 27+ only together
+      # with the Capacitor 8.5 UIScene migration, tested on a device first (the
+      # guard step below fails the build otherwise).
+      xcode: 26.6
 
     scripts:
       - name: Install npm dependencies
@@ -28,6 +38,19 @@ workflows:
       - name: Capacitor sync iOS
         script: |
           npx cap sync ios
+
+      - name: Guard - iOS 27 SDK requires the UIScene lifecycle
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          SDK_VERSION=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iphoneos SDK: $SDK_VERSION"
+          if [ "${SDK_VERSION%%.*}" -ge 27 ] && ! grep -q UIApplicationSceneManifest ios/App/App/Info.plist; then
+            echo "ERROR: built with the iOS $SDK_VERSION SDK but Info.plist has no UIApplicationSceneManifest."
+            echo "Apps without scene support fail to launch on iOS 27 (this was the build 4 rejection)."
+            echo "Pin xcode to 26.x or complete the Capacitor 8.5 UIScene migration."
+            exit 1
+          fi
 
       - name: Load validated Apple credentials
         script: |
